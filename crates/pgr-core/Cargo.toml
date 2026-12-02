@@ -802,3 +802,14 @@ harness = false
 [[bench]]
 name = "alloc_count"
 harness = false
+
+# The §9.3 per-PR instruction-count seam's bench (the BENCHMARKS ledger's
+# follow-ups row: the instruction half of the per-PR job, the allocation
+# half's sibling) — the seat's sample price, the callgrind out-file
+# reader's price (the valgrind-class seat's own face), the reduction's
+# price, and the counted lane's run beside the wall lane's. The bench
+# measures the seam's own price, not a count assertion — the count
+# honesty is the `instr_counts` gate matrix.
+[[bench]]
+name = "instr_count"
+harness = false
