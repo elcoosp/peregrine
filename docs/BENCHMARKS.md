@@ -1317,3 +1317,17 @@ forgotten arenas accumulate across the measured iterations): `teardown_drop` **1
 removes from every successful run, growing with the arena (the D11 premise; the hardware
 gates own the comparable numbers). The success/failure tail contract is the
 `d11_exit_fast` gate matrix; the `exit_fast_link` example walks the tail.
+
+## The thread-utilization faces (M137)
+
+The `utilization` bench (`cargo bench -p pgr-core --bench utilization`): the §9.4 chart
+face's own price over the collector's multi-lane timeline shapes — the one-shot link's
+9 phase spans beside the parse pool's per-input rows and the flush pool's block rows
+(the M63/M78 shapes) — `utilization/compute` (the bucket walk, one row per registry lane)
+beside `utilization/render` (the chart the CI job stores). Recorded on the dev sandbox,
+100 samples: `compute/8_lanes_205_rows` **4.60 µs**, `render/8_lanes_205_rows` **2.09 µs**,
+`compute/21_lanes_525_rows` **12.44 µs**, `render/21_lanes_525_rows` **5.03 µs** — linear
+in the row count (2.6× the rows, 2.7× the compute), the read-side face the nightly
+headline-corpus publication reads (the hardware gates own the comparable numbers). The
+math and purity contract is the `m137_utilization` gate matrix; the `trace_utilization`
+example walks the chart from a round-tripped trace file.
