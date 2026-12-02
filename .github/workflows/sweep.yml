@@ -43,8 +43,12 @@ name: Shape sweep
 # deterministic — the noise-resistance the plan prices the per-PR face
 # with; three runs verify the reproducibility (the 10-run nightly
 # contract rides the wall lane, whose walls this lane does not price).
-# The perf-monitor faces (perf stat's calibrated thresholds) stay the
-# §9.1 rig job's.
+# The per-pass attribution face rides the ledger's phases array (the
+# in-process collector's rows): the out-file seat is whole-window, so
+# the array rides empty here — the honest shape; the library's
+# `run_instr_sweep` prices the rows for a seat that can sample between
+# phases. The perf-monitor faces (perf stat's calibrated thresholds)
+# stay the §9.1 rig job's.
 #
 # The rig-bound half stays named, not faked: the wall-clock comparison
 # against ld-prime / ld64.lld / mold-macho baselines and the G1 gate
