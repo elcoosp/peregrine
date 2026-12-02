@@ -925,12 +925,18 @@ The "30 CPU-days clean" gate formally closes on the rig.
 generator behind an `xtask` landed with the shape-sweep rungs, and the §9.3 budget gate, the
 sweep's verify gate, the §9.3 determinism gate and the §2.2 peak-RSS budget row landed with
 them; the per-PR job's **allocation half** — the `pgr_core::alloc_count` seat, the gated alloc
-sweep lane, its stored ledger and delta, the `xtask-alloc` CI face — landed with them; the rows
-below are what still stands): the per-PR instruction/cache-miss job (§9.3's first bullet — the
-perf counters the dev-class runners do not carry; the allocation half is the alloc lane's, the
-nightly's `.allocs.json` ledgers) · D7 canonical import order remains optional (M4 shipped without
-needing it; M8's insertion-stable ordinals cover the incremental requirement) · rig-bound: S1
-writer matrix, S4 P-core sizing, PGO, the G1 gate, the budget gate's `enforce` face.
+sweep lane, its stored ledger and delta, the `xtask-alloc` CI face — landed with them; and the
+per-PR job's **instruction half** — the `pgr_core::instr_count` seat and callgrind out-file
+face, the gated instruction sweep lane, its stored ledger, delta and the plan's > 3 % waiver
+rule, the `xtask-instr` CI face — landed with them (§9.3's first bullet names valgrind-class
+tooling for the per-PR face precisely because instruction counts need no performance monitors;
+the perf-stat faces stay the rig job's); the rows below are what still stands): the per-pass
+attribution of the instruction counts (an in-process seat — callgrind's client requests — is
+the face that would sample the counts between phases; the lane's runs carry the whole-window
+shape §9.3's own wording names, "on a fixed corpus") · D7 canonical import order remains
+optional (M4 shipped without needing it; M8's insertion-stable ordinals cover the incremental
+requirement) · rig-bound: S1 writer matrix, S4 P-core sizing, PGO, the G1 gate, the budget
+gate's `enforce` face, the perf-stat calibrated instruction/cache-miss faces.
 
 
 ## The order-surface groups (M90/M91)
@@ -1249,3 +1255,23 @@ their own ledger). The counts' determinism rides the delta face (the `alloc_swee
 example's two lanes pair at +0‰ on the stable phases — the layout's parallel drain riding
 its few permille). Recorded on the dev sandbox (2-core KVM rig); the hardware gates own the
 comparable numbers.
+
+### The per-PR instruction-count lane
+
+The `instr_count` bench (`cargo bench -p pgr-core --bench instr_count`): the §9.3 instruction
+face's own price beside the lane it rides — the per-PR job's instruction half, the allocation
+lane's sibling. `instr_count/seat/shared_sample` — the shared-counters seat's sample price
+**1 ns** (the seat's counters are atomics); `seat/callgrind_file_parse` — the valgrind-class
+seat's out-file face, one per-run file's read (the header block, the events line, 1 000 cost
+lines, the totals) **51.7 µs** — the parse the instruction lane's binary carries once per
+run, the file callgrind writes at the instrumented process's exit;
+`reduce/10_runs` — the §9.3 nightly contract's run set through the reduction (the lower
+median over walls and every count family) **97 ns**; `ledger/render_json` — the stored
+ledger's one-line JSON face **154 ns**; and
+`sweep/{wall_lane,instr_lane_1_run}` — one sweep run per lane over the quartered many-tiny
+corpus, **251 µs** beside **227 µs** (the seat's sample pair brackets each run — the
+bracketing is a wash beside the wall lane's plumbing; the counts, not the walls, are the
+lane's deliverable). The CI face rides the same lane one instrument deeper: the gated runs
+under callgrind, one instrumented process per run, the out-file parsed into the samples —
+the instrumented walls the lane's own (the wall lane's baselines never ride them). Recorded
+on the dev sandbox (2-core KVM rig); the hardware gates own the comparable numbers.
