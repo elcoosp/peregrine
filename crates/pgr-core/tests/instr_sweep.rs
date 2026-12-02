@@ -35,12 +35,15 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use pgr_core::instr_count::{InstrSnapshot, InstrSource, SharedInstrCounters};
+use pgr_core::instr_count::{
+    InstrReport, InstrRow, InstrSnapshot, InstrSource, SharedInstrCounters,
+};
 use pgr_core::layout::LinkConfig;
 use pgr_core::link::{LinkInput, Parallelism};
+use pgr_core::observe::Phase;
 use pgr_core::sweep::{
-    InstrSweepDelta, InstrSweepSample, SweepError, SweepPlan, instr_ledger_json,
-    parse_instr_ledger, reduce_instrs, run_instr_sweep, write_instr_ledger,
+    InstrSweepDelta, InstrSweepPhaseRow, InstrSweepSample, SweepError, SweepPlan,
+    instr_ledger_json, parse_instr_ledger, reduce_instrs, run_instr_sweep, write_instr_ledger,
 };
 use pgr_fixtures::{ObjectBuilder, ObjectSection, ObjectSymbol};
 
@@ -118,11 +121,12 @@ impl InstrSource for ScriptedSeat {
 
 /// §9.3 bullet 1: "instruction counts ... on a fixed corpus" — the lane
 /// runs `plan.runs` gated runs over one corpus, each run's whole-window
-/// count the seat's own sample pair, the reduction the same
-/// lower-median rule the walls ride. A silent seat records measured
-/// zeros; a scripted seat prices every window; the gates ride each run
-/// (the §9.3 correctness half — the lane never records an ungated
-/// measurement).
+/// count the seat's own sample pair and each run's per-pass windows the
+/// collector's rows (the per-pass attribution the lane's ledger named:
+/// the §9.3 rule prices "any pass's instruction count", so the rows are
+/// the rule's own face). A silent seat records measured zeros; a
+/// scripted seat prices every window; the gates ride each run (the §9.3
+/// correctness half — the lane never records an ungated measurement).
 #[test]
 fn the_lane_records_gated_runs_whole_window_counts() {
     let inputs = corpus();
@@ -151,7 +155,8 @@ fn the_lane_records_gated_runs_whole_window_counts() {
     assert_eq!(outcome.summary.runs, 3);
     assert_eq!(outcome.label, "lane-gate");
     // The seat stayed silent during the runs (the test drives it around
-    // them): the windows ride measured zeros — the honesty rule.
+    // them): the windows and the per-pass rows ride measured zeros —
+    // the honesty rule.
     assert!(
         outcome
             .samples
@@ -159,22 +164,51 @@ fn the_lane_records_gated_runs_whole_window_counts() {
             .all(|s| s.snapshot == InstrSnapshot::default()),
         "a silent seat's windows are measured zeros — {outcome:?}"
     );
+    assert!(
+        outcome.samples.iter().all(|s| s
+            .report
+            .rows
+            .iter()
+            .all(|r| r.snapshot == InstrSnapshot::default())),
+        "a silent seat's per-pass rows are measured zeros — never fabricated"
+    );
+    // The per-pass rows are the wire-up's shape even under the silent
+    // seat: one row per phase event, link order (the M54 sequence the
+    // alloc matrix pins).
+    assert_eq!(
+        outcome.samples[0]
+            .report
+            .rows
+            .iter()
+            .map(|r| r.phase)
+            .collect::<Vec<_>>(),
+        vec![
+            Phase::Parse,
+            Phase::ArchivePull,
+            Phase::Intern,
+            Phase::Resolve,
+            Phase::Liveness,
+            Phase::Fold,
+            Phase::Layout,
+        ],
+        "one row per phase event, link order (the M54 sequence)"
+    );
 
     // A seat the test scripts: the samples move between the calls, so
-    // the window prices what the seat answered inside it — the sample
-    // pair's own arithmetic (one run: the before-sample 0, the
-    // after-sample 1_234).
+    // the windows price what the seat answered inside them. The lane's
+    // own call order prices ten samples per run: the whole-window pair
+    // (before, after) brackets the collector's own (the subscription's
+    // opening sample and one per phase completion — the M54 sequence's
+    // seven). Every consecutive pair moves +100, so every per-pass row
+    // prices 100 instructions and the whole window prices 900.
+    let scripted: Vec<InstrSnapshot> = (0..10)
+        .map(|k| InstrSnapshot {
+            instructions: k * 100,
+            ..InstrSnapshot::default()
+        })
+        .collect();
     let seat = ScriptedSeat {
-        samples: Mutex::new(
-            [
-                InstrSnapshot::default(),
-                InstrSnapshot {
-                    instructions: 1_234,
-                    ..InstrSnapshot::default()
-                },
-            ]
-            .into(),
-        ),
+        samples: Mutex::new(scripted.into_iter().collect()),
     };
     let plan = SweepPlan {
         label: "lane-gate".to_string(),
@@ -192,17 +226,46 @@ fn the_lane_records_gated_runs_whole_window_counts() {
     )
     .expect("the one-run lane records");
     assert_eq!(
-        outcome.samples[0].snapshot.instructions, 1_234,
-        "the window prices the seat's move between the samples — the sample pair's own arithmetic"
+        outcome.samples[0].snapshot.instructions, 900,
+        "the whole window prices the seat's move between the sample pair — \
+         the collector's own samples ride between them"
+    );
+    assert!(
+        outcome.samples[0]
+            .report
+            .rows
+            .iter()
+            .all(|r| r.snapshot.instructions == 100),
+        "each pass's window prices its own seat move — {:?}",
+        outcome.samples[0].report
     );
 }
 
 /// The reduction is pure: the same samples answer the same summary —
-/// the median wall and the median instruction count, the lower-median
-/// rule (integer-exact, no float rounding). A gate pins it without a
-/// seat.
+/// the median wall, the median instruction count, and one reduced row
+/// per phase — the lower-median rule everywhere (integer-exact, no
+/// float rounding). A gate pins it without a seat.
 #[test]
 fn the_reduction_is_pure_and_integer_exact() {
+    let report = |instructions: u64| InstrReport {
+        rows: vec![
+            InstrRow {
+                phase: Phase::Parse,
+                snapshot: InstrSnapshot {
+                    instructions,
+                    ..InstrSnapshot::default()
+                },
+            },
+            InstrRow {
+                phase: Phase::Layout,
+                snapshot: InstrSnapshot {
+                    instructions: instructions * 2,
+                    ..InstrSnapshot::default()
+                },
+            },
+        ],
+        ..InstrReport::default()
+    };
     let samples = vec![
         InstrSweepSample {
             wall: Duration::from_micros(300),
@@ -210,6 +273,7 @@ fn the_reduction_is_pure_and_integer_exact() {
                 instructions: 10,
                 ..InstrSnapshot::default()
             },
+            report: report(100),
         },
         InstrSweepSample {
             wall: Duration::from_micros(100),
@@ -217,6 +281,7 @@ fn the_reduction_is_pure_and_integer_exact() {
                 instructions: 30,
                 ..InstrSnapshot::default()
             },
+            report: report(300),
         },
         InstrSweepSample {
             wall: Duration::from_micros(200),
@@ -224,6 +289,7 @@ fn the_reduction_is_pure_and_integer_exact() {
                 instructions: 20,
                 ..InstrSnapshot::default()
             },
+            report: report(200),
         },
     ];
     let summary = reduce_instrs("pure", &samples);
@@ -232,6 +298,26 @@ fn the_reduction_is_pure_and_integer_exact() {
     assert_eq!(
         summary.median_instructions, 20,
         "the counts' lower median — the same rule"
+    );
+    assert_eq!(
+        summary.phases,
+        vec![
+            InstrSweepPhaseRow {
+                phase: Phase::Parse,
+                median_instructions: 200,
+                median_i1_misses: 0,
+                median_d1_misses: 0,
+                median_ll_misses: 0,
+            },
+            InstrSweepPhaseRow {
+                phase: Phase::Layout,
+                median_instructions: 400,
+                median_i1_misses: 0,
+                median_d1_misses: 0,
+                median_ll_misses: 0,
+            },
+        ],
+        "one reduced row per phase, link order, the lower-median counts"
     );
 
     // An even count takes the lower of the two middles.
@@ -242,6 +328,7 @@ fn the_reduction_is_pure_and_integer_exact() {
                 instructions: 4,
                 ..InstrSnapshot::default()
             },
+            report: InstrReport::default(),
         },
         InstrSweepSample {
             wall: Duration::from_micros(1),
@@ -249,6 +336,7 @@ fn the_reduction_is_pure_and_integer_exact() {
                 instructions: 8,
                 ..InstrSnapshot::default()
             },
+            report: InstrReport::default(),
         },
     ];
     assert_eq!(
@@ -258,12 +346,13 @@ fn the_reduction_is_pure_and_integer_exact() {
     );
 }
 
-/// The stored face: the JSON line's fixed key order, the write's
-/// fresh-path rule, and the reader restoring the writer's data exactly
-/// (the round-trip the alloc lane's own gate pins).
+/// The stored face: the JSON line's fixed key order (the per-phase rows
+/// riding beside the whole-window medians), the write's fresh-path
+/// rule, and the reader restoring the writer's data exactly (the
+/// round-trip the alloc lane's own gate pins).
 #[test]
 fn the_stored_ledger_round_trips() {
-    let summary = reduce_instrs(
+    let mut summary = reduce_instrs(
         "many-tiny objects=8 text_kib=2 syms_per_obj=4 archive_members=0",
         &[
             InstrSweepSample {
@@ -272,6 +361,7 @@ fn the_stored_ledger_round_trips() {
                     instructions: 6_400,
                     ..InstrSnapshot::default()
                 },
+                report: InstrReport::default(),
             },
             InstrSweepSample {
                 wall: Duration::from_micros(999),
@@ -279,17 +369,33 @@ fn the_stored_ledger_round_trips() {
                     instructions: 6_400,
                     ..InstrSnapshot::default()
                 },
+                report: InstrReport::default(),
             },
         ],
     );
     assert_eq!(
         instr_ledger_json("many-tiny", 2, &summary),
-        "{\"label\":\"many-tiny\",\"runs\":2,\"median_wall_us\":999,\"median_instructions\":6400,\"median_i1_misses\":0,\"median_d1_misses\":0,\"median_ll_misses\":0}",
+        "{\"label\":\"many-tiny\",\"runs\":2,\"median_wall_us\":999,\"median_instructions\":6400,\"median_i1_misses\":0,\"median_d1_misses\":0,\"median_ll_misses\":0,\"phases\":[]}",
         "the JSON line's key order is fixed (the M55/M58 convention)"
     );
 
-    // The round trip: the parse restores the writer's ledger exactly.
+    // A shape whose seat attributed: the per-phase medians ride the
+    // line after the whole-window medians, one row per phase.
+    summary.phases.push(InstrSweepPhaseRow {
+        phase: Phase::Parse,
+        median_instructions: 6_400,
+        median_i1_misses: 12,
+        median_d1_misses: 34,
+        median_ll_misses: 5,
+    });
     let line = instr_ledger_json("shape", 2, &summary);
+    assert_eq!(
+        line,
+        "{\"label\":\"shape\",\"runs\":2,\"median_wall_us\":999,\"median_instructions\":6400,\"median_i1_misses\":0,\"median_d1_misses\":0,\"median_ll_misses\":0,\"phases\":[{\"phase\":\"parse\",\"median_instructions\":6400,\"median_i1_misses\":12,\"median_d1_misses\":34,\"median_ll_misses\":5}]}",
+        "the phases ride in the line's fixed key order"
+    );
+
+    // The round trip: the parse restores the writer's ledger exactly.
     let parsed = parse_instr_ledger(&line).expect("the ledger parses");
     assert_eq!(parsed.label, "shape");
     assert_eq!(parsed.runs, 2);
@@ -304,6 +410,15 @@ fn the_stored_ledger_round_trips() {
     assert!(
         matches!(refused, Err(SweepError::Ledger { at: 78, .. })),
         "unknown keys refuse with the byte — {refused:?}"
+    );
+
+    // The rigid reader: a ledger missing the phases array refuses (the
+    // writer always writes it — a shape without it is not the writer's).
+    let missing = "{\"label\":\"shape\",\"runs\":2,\"median_wall_us\":1,\"median_instructions\":10,\"median_i1_misses\":0,\"median_d1_misses\":0,\"median_ll_misses\":0}";
+    let refused = parse_instr_ledger(missing);
+    assert!(
+        matches!(refused, Err(SweepError::Ledger { at: 0, ref detail }) if detail.contains("phases")),
+        "a missing phases array refuses with the fix — {refused:?}"
     );
 
     // The write: a fresh path writes; a second write to the same path
@@ -327,10 +442,12 @@ fn the_stored_ledger_round_trips() {
 /// label mismatch refuses, the move prices in signed permille, integer
 /// math, and the plan's waiver rule names the breach: "A PR that
 /// regresses any pass's instruction count by > 3% needs an explicit
-/// waiver" — 30 ‰ does not need one, 31 ‰ does.
+/// waiver" — the rule prices ANY pass, so the per-phase rows pair
+/// beside the whole-window bands and a phase's breach names the waiver
+/// even when the whole window held. 30 ‰ does not need one, 31 ‰ does.
 #[test]
 fn the_delta_pairs_the_history_and_names_the_waiver() {
-    let previous = pgr_core::sweep::InstrLedger {
+    let mut previous = pgr_core::sweep::InstrLedger {
         label: "shape".to_string(),
         runs: 3,
         summary: pgr_core::sweep::InstrSweepSummary {
@@ -340,9 +457,17 @@ fn the_delta_pairs_the_history_and_names_the_waiver() {
             ..pgr_core::sweep::InstrSweepSummary::default()
         },
     };
+    previous.summary.phases.push(InstrSweepPhaseRow {
+        phase: Phase::Parse,
+        median_instructions: 400,
+        median_i1_misses: 0,
+        median_d1_misses: 0,
+        median_ll_misses: 0,
+    });
 
-    // +10 ‰ on both faces: no waiver — the move prices honestly.
-    let current = pgr_core::sweep::InstrLedger {
+    // +10 ‰ on both faces: no waiver — the move prices honestly. The
+    // per-phase rows pair by token (parse rode both sides).
+    let mut current = pgr_core::sweep::InstrLedger {
         label: "shape".to_string(),
         runs: 3,
         summary: pgr_core::sweep::InstrSweepSummary {
@@ -352,12 +477,28 @@ fn the_delta_pairs_the_history_and_names_the_waiver() {
             ..pgr_core::sweep::InstrSweepSummary::default()
         },
     };
+    current.summary.phases.push(InstrSweepPhaseRow {
+        phase: Phase::Parse,
+        median_instructions: 404,
+        median_i1_misses: 0,
+        median_d1_misses: 0,
+        median_ll_misses: 0,
+    });
     let delta = InstrSweepDelta::between(&previous, &current).expect("the shapes match");
     assert_eq!(delta.instructions.permille, 10);
     assert!(
         !delta.needs_waiver(),
         "a 10 ‰ move is under the plan's > 3 % waiver line"
     );
+    assert_eq!(delta.phases.len(), 1, "the phases pair by token");
+    assert_eq!(delta.phases[0].phase, Phase::Parse);
+    assert_eq!(
+        delta.phases[0].previous_instructions,
+        Some(400),
+        "the paired row carries the previous side"
+    );
+    assert_eq!(delta.phases[0].current_instructions, Some(404));
+    assert_eq!(delta.phases[0].instructions_permille, Some(10));
 
     // A +10 % move: past the line — the waiver names itself (the plan
     // prices > 3 %, and ten percent crossed it).
@@ -426,6 +567,71 @@ fn the_delta_pairs_the_history_and_names_the_waiver() {
         "the JSON face's band carries the sides and the move — {}",
         delta.render_json()
     );
+
+    // A per-phase breach: the whole window held (the whole-window move
+    // is −0 ‰ on the parse row's share — the phase's own move crossed
+    // the line), the phase's move prices 32 ‰, and the plan's "any
+    // pass's" rule names the waiver for the phase alone.
+    let mut held = pgr_core::sweep::InstrLedger {
+        label: "shape".to_string(),
+        runs: 3,
+        summary: previous.summary.clone(),
+    };
+    held.summary.phases.clear();
+    held.summary.phases.push(InstrSweepPhaseRow {
+        phase: Phase::Parse,
+        median_instructions: 413,
+        median_i1_misses: 0,
+        median_d1_misses: 0,
+        median_ll_misses: 0,
+    });
+    let delta = InstrSweepDelta::between(&previous, &held).expect("the shapes match");
+    assert_eq!(
+        delta.instructions.permille, 0,
+        "the whole window's median held"
+    );
+    assert_eq!(
+        delta.phases[0].instructions_permille,
+        Some(32),
+        "the phase's own move prices 32 ‰ (400 → 413)"
+    );
+    assert!(
+        delta.needs_waiver(),
+        "the plan's rule prices ANY pass's count — a phase's breach needs the waiver"
+    );
+
+    // A phase the current nightly lost trails the paired rows with the
+    // honest absence — no move to price, no waiver from it.
+    let mut dropped = pgr_core::sweep::InstrLedger {
+        label: "shape".to_string(),
+        runs: 3,
+        summary: pgr_core::sweep::InstrSweepSummary {
+            runs: 3,
+            median_wall_us: 1_000,
+            median_instructions: 1_000,
+            ..pgr_core::sweep::InstrSweepSummary::default()
+        },
+    };
+    dropped.summary.phases.push(InstrSweepPhaseRow {
+        phase: Phase::Resolve,
+        median_instructions: 100,
+        median_i1_misses: 0,
+        median_d1_misses: 0,
+        median_ll_misses: 0,
+    });
+    let delta = InstrSweepDelta::between(&previous, &dropped).expect("the shapes match");
+    assert_eq!(
+        delta.phases.len(),
+        2,
+        "the current order leads, the lost phase trails"
+    );
+    assert_eq!(delta.phases[0].phase, Phase::Resolve);
+    assert_eq!(delta.phases[0].previous_instructions, None);
+    assert_eq!(delta.phases[0].current_instructions, Some(100));
+    assert_eq!(delta.phases[1].phase, Phase::Parse, "the lost phase trails");
+    assert_eq!(delta.phases[1].previous_instructions, Some(400));
+    assert_eq!(delta.phases[1].current_instructions, None);
+    assert!(!delta.needs_waiver(), "an absent move prices nothing");
 
     // A cross-shape comparison refuses with both names.
     let other = pgr_core::sweep::InstrLedger {
