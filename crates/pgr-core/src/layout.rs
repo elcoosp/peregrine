@@ -1086,7 +1086,8 @@ pub struct LinkConfig {
     /// (the `LC_DYSYMTAB` module table `modtaboff`/`nmodtab` the
     /// two-level-namespace machinery rides; see
     /// [`crate::resolve::ModulePolicy`]). The decision touches Pass 2
-    /// (the resolver's undefined walk — under [`ModulePolicy::SingleModule`]
+    /// (the resolver's undefined walk — under
+    /// [`ModulePolicy::SingleModule`](crate::resolve::ModulePolicy::SingleModule)
     /// unresolved strong, two-level, non-weak references escalate to error
     /// regardless of the configured `-undefined` face; weak refs and
     /// flat-namespace refs ride the dynamic-lookup slot, the M103 pattern)
@@ -1095,7 +1096,7 @@ pub struct LinkConfig {
     /// `LC_DYSYMTAB`'s locals/extdefs, the whole image as one module; the
     /// module table is dylib-only — executables and bundles keep the
     /// legacy `nmodtab = 0` shape either way). The default
-    /// ([`ModulePolicy::MultiModule`]) keeps every pre-knob link
+    /// ([`ModulePolicy::MultiModule`](crate::resolve::ModulePolicy::MultiModule)) keeps every pre-knob link
     /// byte-identical (the legacy table peregrine never carried); the
     /// relocatable output refuses the knob (the object's symtab is the
     /// input's, verbatim — the surface's knob refusal mirrored exactly,
