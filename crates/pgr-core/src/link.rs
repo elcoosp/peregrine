@@ -59,6 +59,94 @@ pub struct LinkInput {
     pub bytes: Vec<u8>,
 }
 
+/// One deferred link input (perf doc §3 D6): Pass 0 mapped the file's
+/// *identity* — name, path, the byte window the link consumes, and the
+/// stat size the LPT schedule sorts by — and the Pass-1 per-file task
+/// performs the open+read itself ([`LinkSlot::Deferred`]). The window is
+/// `offset..offset+size` within the file: `0..stat_size` for a thin
+/// object, the family slice's window for a universal container (the M70
+/// face's own range, read exactly — the bytes outside it never cross
+/// into the link).
+#[derive(Debug, Clone)]
+pub struct DeferredInput {
+    /// File name (diagnostics only).
+    pub name: String,
+    /// The path Pass 0 mapped; the per-file task reads it.
+    pub path: std::path::PathBuf,
+    /// The window's first byte within the file (`0` for a thin object;
+    /// a universal container's family-slice offset).
+    pub offset: u64,
+    /// The window's byte count (the stat size for a thin object; the
+    /// family slice's size inside a universal container). The LPT
+    /// schedule sorts on it.
+    pub size: u64,
+}
+
+/// One Pass-1 input slot (perf doc §3 D6): bytes already mapped, or a
+/// deferred window the per-file task reads. The slot list carries the
+/// command-line order — a mapped library face beside deferred object
+/// windows lands at its own [`FileId`], exactly as the eager list did.
+#[derive(Debug, Clone, Copy)]
+pub enum LinkSlot<'a> {
+    /// Bytes Pass 0 already read (library forms, the resident wire, the
+    /// in-memory corpora the tests and benches link).
+    Mapped(&'a LinkInput),
+    /// A file window Pass 0 stat'ed; the per-file task reads it.
+    Deferred(&'a DeferredInput),
+}
+
+impl LinkSlot<'_> {
+    /// The input's display name (diagnostics: the task seam's label, the
+    /// refusals' subject).
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Mapped(input) => &input.name,
+            Self::Deferred(window) => &window.name,
+        }
+    }
+
+    /// The size the LPT schedule sorts by (perf doc §4.1: longest input
+    /// first — the mapped bytes' length, or the deferred window's
+    /// recorded stat size, taken without reading).
+    #[must_use]
+    pub fn size(&self) -> u64 {
+        match self {
+            Self::Mapped(input) => input.bytes.len() as u64,
+            Self::Deferred(window) => window.size,
+        }
+    }
+
+    /// The bytes the task parses: the mapped slice, or the window's
+    /// read (`open` + seek + take — the D6 move; the read failure is the
+    /// [`LinkError::DeferredRead`] face, the Pass-0 read failure's own
+    /// text).
+    ///
+    /// # Errors
+    /// [`LinkError::DeferredRead`] when the deferred window's file
+    /// cannot be opened, seeked or read.
+    pub fn bytes(&self) -> Result<std::borrow::Cow<'_, [u8]>, LinkError> {
+        match self {
+            Self::Mapped(input) => Ok(std::borrow::Cow::Borrowed(&input.bytes)),
+            Self::Deferred(window) => {
+                use std::io::{Read, Seek, SeekFrom};
+                let fail = |source: std::io::Error| LinkError::DeferredRead {
+                    path: window.path.display().to_string(),
+                    message: source.to_string(),
+                };
+                let mut file = std::fs::File::open(&window.path).map_err(fail)?;
+                file.seek(SeekFrom::Start(window.offset)).map_err(fail)?;
+                let mut bytes = Vec::new();
+                (&mut file)
+                    .take(window.size)
+                    .read_to_end(&mut bytes)
+                    .map_err(fail)?;
+                Ok(std::borrow::Cow::Owned(bytes))
+            }
+        }
+    }
+}
+
 /// One archive member descriptor (data span + name for diagnostics).
 #[derive(Debug, Clone)]
 pub struct LinkArchiveMember {
@@ -192,6 +280,94 @@ pub fn link_observed(
     observer: &mut dyn LinkObserver,
 ) -> Result<LinkResult, LinkError> {
     link_cached_inner(inputs, archives, cfg, parallel, cache, Some(observer))
+}
+
+/// Runs Passes 1–3 over input slots (perf doc §3 D6): the slot list
+/// carries the command-line order across both faces — mapped inputs
+/// beside deferred windows. A deferred window's bytes are read by its
+/// own per-file task ([`LinkSlot::bytes`]), in parallel with the parse;
+/// every other contract of [`link`] holds unchanged (the schedule never
+/// changes the outcome, the family gate runs before any parse work, the
+/// refusals name their file).
+///
+/// # Errors
+/// [`LinkError`] on malformed inputs, unreadable deferred windows,
+/// unresolvable/duplicate symbols, or layout contract violations.
+pub fn link_slots(
+    slots: &[LinkSlot<'_>],
+    archives: &[LinkArchive],
+    cfg: &LinkConfig,
+    parallel: Parallelism,
+) -> Result<LinkResult, LinkError> {
+    link_slots_inner(slots, archives, cfg, parallel, None, None)
+}
+
+/// [`link_slots`] through the M6 Stage A POI cache: the mapped inputs'
+/// content keys are computed at dispatch (as [`link_cached`] does), the
+/// deferred windows' keys post-read, in-task — the cache rides the read
+/// bytes either way, and a hit must produce byte-identical results to a
+/// fresh parse.
+///
+/// # Errors
+/// [`LinkError`] on malformed inputs, unreadable deferred windows,
+/// unresolvable/duplicate symbols, or layout contract violations.
+pub fn link_slots_cached(
+    slots: &[LinkSlot<'_>],
+    archives: &[LinkArchive],
+    cfg: &LinkConfig,
+    parallel: Parallelism,
+    cache: Option<&crate::cache::PoiCache>,
+) -> Result<LinkResult, LinkError> {
+    link_slots_inner(slots, archives, cfg, parallel, cache, None)
+}
+
+/// [`link_slots`] under an observer (M54): the observed contract of
+/// [`link_observed`] beside the deferred windows' in-task reads — the
+/// same phases, the same task events, the same planned layout.
+///
+/// # Errors
+/// [`LinkError`] on malformed inputs, unreadable deferred windows,
+/// unresolvable/duplicate symbols, or layout contract violations.
+pub fn link_slots_observed(
+    slots: &[LinkSlot<'_>],
+    archives: &[LinkArchive],
+    cfg: &LinkConfig,
+    parallel: Parallelism,
+    cache: Option<&crate::cache::PoiCache>,
+    observer: &mut dyn LinkObserver,
+) -> Result<LinkResult, LinkError> {
+    link_slots_inner(slots, archives, cfg, parallel, cache, Some(observer))
+}
+
+/// The slot-based Passes 1–3 body both slot entries share; `observer`
+/// carries the M54 seam (`None` = silence, the historical shape).
+fn link_slots_inner(
+    slots: &[LinkSlot<'_>],
+    archives: &[LinkArchive],
+    cfg: &LinkConfig,
+    parallel: Parallelism,
+    cache: Option<&crate::cache::PoiCache>,
+    mut observer: Option<&mut dyn LinkObserver>,
+) -> Result<LinkResult, LinkError> {
+    let split_symbols = split_symbols_for(cfg);
+    let parse_started = Instant::now();
+    let objects = parse_slots(
+        slots,
+        cfg.cpu,
+        parallel,
+        split_symbols,
+        cache,
+        &mut observer,
+    )?;
+    emit_phase(
+        &mut observer,
+        Phase::Parse,
+        PhaseDetail::Objects {
+            inputs: objects.len(),
+        },
+        parse_started.elapsed(),
+    );
+    link_from_objects_observed(objects, archives, cfg, parallel, cache, observer)
 }
 
 /// The Passes 1–3 body both link entries share; `observer` carries the
@@ -765,7 +941,25 @@ pub fn link_reloc(
     cfg: &LinkConfig,
     parallel: Parallelism,
 ) -> Result<RelocLink, LinkError> {
-    link_reloc_inner(inputs, archives, cfg, parallel, None)
+    let slots: Vec<LinkSlot<'_>> = inputs.iter().map(LinkSlot::Mapped).collect();
+    link_reloc_inner(&slots, archives, cfg, parallel, None)
+}
+
+/// [`link_reloc`] over input slots (perf doc §3 D6): the slot list
+/// carries the command-line order across mapped inputs and deferred
+/// windows; a window's bytes are read by its own per-file task. Every
+/// other contract of [`link_reloc`] holds unchanged.
+///
+/// # Errors
+/// [`LinkError`] on malformed inputs, unreadable deferred windows, or
+/// unresolvable duplicate symbols.
+pub fn link_reloc_slots(
+    slots: &[LinkSlot<'_>],
+    archives: &[LinkArchive],
+    cfg: &LinkConfig,
+    parallel: Parallelism,
+) -> Result<RelocLink, LinkError> {
+    link_reloc_inner(slots, archives, cfg, parallel, None)
 }
 
 /// Runs the `-r` relocatable Passes 1–2 under an observer (M54): the
@@ -783,19 +977,37 @@ pub fn link_reloc_observed(
     parallel: Parallelism,
     observer: &mut dyn LinkObserver,
 ) -> Result<RelocLink, LinkError> {
-    link_reloc_inner(inputs, archives, cfg, parallel, Some(observer))
+    let slots: Vec<LinkSlot<'_>> = inputs.iter().map(LinkSlot::Mapped).collect();
+    link_reloc_inner(&slots, archives, cfg, parallel, Some(observer))
 }
 
-/// The relocatable front half both `-r` entries share; `observer` carries
+/// [`link_reloc_observed`] over input slots (perf doc §3 D6) — the
+/// observation seam of [`link_observed`] beside the deferred windows'
+/// in-task reads.
+///
+/// # Errors
+/// [`LinkError`] on malformed inputs, unreadable deferred windows, or
+/// unresolvable duplicate symbols.
+pub fn link_reloc_slots_observed(
+    slots: &[LinkSlot<'_>],
+    archives: &[LinkArchive],
+    cfg: &LinkConfig,
+    parallel: Parallelism,
+    observer: &mut dyn LinkObserver,
+) -> Result<RelocLink, LinkError> {
+    link_reloc_inner(slots, archives, cfg, parallel, Some(observer))
+}
+
+/// The relocatable front half every `-r` entry shares; `observer` carries
 /// the M54 seam (`None` = silence, the historical shape).
 fn link_reloc_inner(
-    inputs: &[LinkInput],
+    slots: &[LinkSlot<'_>],
     archives: &[LinkArchive],
     cfg: &LinkConfig,
     parallel: Parallelism,
     mut observer: Option<&mut dyn LinkObserver>,
 ) -> Result<RelocLink, LinkError> {
-    let span = tracing::info_span!("link_reloc", inputs = inputs.len());
+    let span = tracing::info_span!("link_reloc", inputs = slots.len());
     let _entered = span.enter();
     let reloc_started = Instant::now();
     if cfg.bundle_loader.is_some() {
@@ -1406,8 +1618,8 @@ fn link_reloc_inner(
         });
     }
     let parse_started = Instant::now();
-    let objects = parse_inputs(
-        inputs,
+    let objects = parse_slots(
+        slots,
         cfg.cpu,
         parallel,
         cfg.dead_strip,
@@ -1459,7 +1671,7 @@ fn link_reloc_inner(
         &mut observer,
         Phase::Reloc,
         PhaseDetail::Reloc {
-            inputs: inputs.len(),
+            inputs: slots.len(),
         },
         reloc_started.elapsed(),
     );
@@ -1510,10 +1722,27 @@ fn emit_task(observer: &mut Option<&mut dyn LinkObserver>, task: TaskEvent) {
     }
 }
 
-/// Pass 1 over the input files. `Auto` schedules **LPT** (longest input
-/// first — perf doc §4.1) on the shared pool; the results land at their
-/// command-line indices either way, and errors surface in command-line
-/// order, so the schedule never changes the outcome.
+/// Pass 1 over the mapped inputs (the [`parse_slots`] shape with every
+/// slot mapped — the historical face the library entries and the
+/// resident session ride).
+fn parse_inputs(
+    inputs: &[LinkInput],
+    cpu: crate::cpu::CpuFamily,
+    parallel: Parallelism,
+    split_symbols: bool,
+    cache: Option<&crate::cache::PoiCache>,
+    observer: &mut Option<&mut dyn LinkObserver>,
+) -> Result<Vec<InputObject>, LinkError> {
+    let slots: Vec<LinkSlot<'_>> = inputs.iter().map(LinkSlot::Mapped).collect();
+    parse_slots(&slots, cpu, parallel, split_symbols, cache, observer)
+}
+
+/// Pass 1 over the input slots (perf doc §3 D6): mapped bytes beside
+/// deferred windows, in command-line order. `Auto` schedules **LPT**
+/// (longest input first — perf doc §4.1, the deferred window's recorded
+/// stat size taken without reading) on the shared pool; the results land
+/// at their command-line indices either way, and errors surface in
+/// command-line order, so the schedule never changes the outcome.
 ///
 /// M63: each input's parse rides the task seam — one [`TaskEvent`] per
 /// input when an observer subscribes (a cache hit is still a completed
@@ -1524,8 +1753,8 @@ fn emit_task(observer: &mut Option<&mut dyn LinkObserver>, task: TaskEvent) {
 /// arrival clock and thread, so the timeline's lane registry and µs bounds
 /// stay the worker's own (a drain-time re-stamp would end every worker's
 /// span at the drain).
-fn parse_inputs(
-    inputs: &[LinkInput],
+fn parse_slots(
+    slots: &[LinkSlot<'_>],
     cpu: crate::cpu::CpuFamily,
     parallel: Parallelism,
     split_symbols: bool,
@@ -1536,26 +1765,31 @@ fn parse_inputs(
     // every object input carries the family `cfg.cpu` plans, the gate
     // run before any parse work (the POI-cache lookup included, so a
     // family flip can never ride a cross-family entry). The refusal
-    // names both families and the `-arch` fix.
-    for input in inputs {
-        check_input_family(&input.name, &input.bytes, cpu)?;
+    // names both families and the `-arch` fix. A D6 deferred window
+    // gates in-task, immediately after its read and before the cache
+    // lookup — the same per-file order the mapped pre-pass keeps.
+    for slot in slots {
+        if let LinkSlot::Mapped(input) = slot {
+            check_input_family(&input.name, &input.bytes, cpu)?;
+        }
     }
     // M6 Stage A: the cache key is per-input content + the parse flag.
-    let keys: Vec<[u8; 32]> = inputs
+    // A mapped input's key rides the dispatch bytes; a deferred window's
+    // is computed in-task, from the bytes the task read (the D6 move).
+    let keys: Vec<Option<[u8; 32]>> = slots
         .iter()
-        .map(|i| crate::cache::PoiCache::content_key(&i.bytes, split_symbols))
+        .map(|s| match s {
+            LinkSlot::Mapped(i) => {
+                Some(crate::cache::PoiCache::content_key(&i.bytes, split_symbols))
+            }
+            LinkSlot::Deferred(_) => None,
+        })
         .collect();
-    let mut objects: Vec<Option<InputObject>> = (0..inputs.len()).map(|_| None).collect();
-    if parallel.is_parallel() && inputs.len() > 1 {
+    let mut objects: Vec<Option<InputObject>> = (0..slots.len()).map(|_| None).collect();
+    if parallel.is_parallel() && slots.len() > 1 {
         // LPT: biggest file first so the pool tail is filled by small files.
-        let mut order: Vec<usize> = (0..inputs.len()).collect();
-        order.sort_by(|&a, &b| {
-            inputs[b]
-                .bytes
-                .len()
-                .cmp(&inputs[a].bytes.len())
-                .then(a.cmp(&b))
-        });
+        let mut order: Vec<usize> = (0..slots.len()).collect();
+        order.sort_by(|&a, &b| slots[b].size().cmp(&slots[a].size()).then(a.cmp(&b)));
         let mut task_tx: Option<std::sync::mpsc::Sender<TaskEvent>> = None;
         let mut task_rx: Option<std::sync::mpsc::Receiver<TaskEvent>> = None;
         if observer.is_some() {
@@ -1568,30 +1802,11 @@ fn parse_inputs(
                 .par_iter()
                 .map(|&i| {
                     let started = Instant::now();
-                    let obj = if let Some(cache) = cache
-                        && let Some(hit) = cache.load(
-                            &keys[i],
-                            FileId(i as u32),
-                            &inputs[i].name,
-                            inputs[i].bytes.clone(),
-                            split_symbols,
-                        ) {
-                        hit
-                    } else {
-                        let parsed = InputObject::parse(
-                            FileId(i as u32),
-                            &inputs[i].name,
-                            inputs[i].bytes.clone(),
-                        )?;
-                        if let Some(cache) = cache {
-                            cache.store(&keys[i], &parsed, split_symbols);
-                        }
-                        parsed
-                    };
+                    let obj = parse_slot(slots, &keys, i, cpu, split_symbols, cache)?;
                     if let Some(tx) = task_tx.as_ref() {
                         let _ = tx.send(TaskEvent {
                             phase: Phase::Parse,
-                            label: inputs[i].name.clone(),
+                            label: slots[i].name().to_string(),
                             elapsed: started.elapsed(),
                             at: Instant::now(),
                             thread: std::thread::current().id(),
@@ -1611,30 +1826,14 @@ fn parse_inputs(
             objects[*slot] = Some(obj?);
         }
     } else {
-        for (i, input) in inputs.iter().enumerate() {
+        for (i, slot) in slots.iter().enumerate() {
             let started = Instant::now();
-            let obj = if let Some(cache) = cache
-                && let Some(hit) = cache.load(
-                    &keys[i],
-                    FileId(i as u32),
-                    &input.name,
-                    input.bytes.clone(),
-                    split_symbols,
-                ) {
-                hit
-            } else {
-                let parsed =
-                    InputObject::parse(FileId(i as u32), &input.name, input.bytes.clone())?;
-                if let Some(cache) = cache {
-                    cache.store(&keys[i], &parsed, split_symbols);
-                }
-                parsed
-            };
+            let obj = parse_slot(slots, &keys, i, cpu, split_symbols, cache)?;
             emit_task(
                 observer,
                 TaskEvent {
                     phase: Phase::Parse,
-                    label: input.name.clone(),
+                    label: slot.name().to_string(),
                     elapsed: started.elapsed(),
                     at: Instant::now(),
                     thread: std::thread::current().id(),
@@ -1649,6 +1848,44 @@ fn parse_inputs(
         obj.compute_atoms(split_symbols);
     }
     Ok(objects.into_iter().map(Option::unwrap).collect())
+}
+
+/// One slot's Pass-1 body: the read (the deferred window's open+seek+take
+/// — the D6 move), the family gate (deferred: post-read, pre-cache — the
+/// mapped pre-pass covered the rest), the content key (deferred:
+/// post-read) and the cache-or-parse decision — the exact body the
+/// mapped-only path ran, one face wider.
+fn parse_slot(
+    slots: &[LinkSlot<'_>],
+    keys: &[Option<[u8; 32]>],
+    i: usize,
+    cpu: crate::cpu::CpuFamily,
+    split_symbols: bool,
+    cache: Option<&crate::cache::PoiCache>,
+) -> Result<InputObject, LinkError> {
+    let slot = &slots[i];
+    let bytes = slot.bytes()?;
+    if matches!(slot, LinkSlot::Deferred(_)) {
+        check_input_family(slot.name(), bytes.as_ref(), cpu)?;
+    }
+    let key = keys[i]
+        .unwrap_or_else(|| crate::cache::PoiCache::content_key(bytes.as_ref(), split_symbols));
+    if let Some(cache) = cache
+        && let Some(hit) = cache.load(
+            &key,
+            FileId(i as u32),
+            slot.name(),
+            bytes.clone().into_owned(),
+            split_symbols,
+        )
+    {
+        return Ok(hit);
+    }
+    let parsed = InputObject::parse(FileId(i as u32), slot.name(), bytes.into_owned())?;
+    if let Some(cache) = cache {
+        cache.store(&key, &parsed, split_symbols);
+    }
+    Ok(parsed)
 }
 
 /// M10 rung 5 slice 3: the input-family gate — every object input (a
