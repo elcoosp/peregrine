@@ -14,6 +14,9 @@ pgr-core = { workspace = true }
 pgr-emit = { workspace = true }
 pgr-verify = { workspace = true }
 pgr-daemon = { workspace = true }
+# D6 (perf doc §3 D6): the `-l` search's candidate grid stats in one
+# parallel pass on the shared compute pool above the grid threshold.
+rayon = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
@@ -125,4 +128,12 @@ harness = false
 # the M42 predicate read-side and never moves the bytes.
 [[bench]]
 name = "warn_unused"
+harness = false
+
+# D11 (perf doc §3 D11): the free-at-exit bench — the teardown the run
+# tail skips (teardown_drop beside exit_free over the same parsed
+# corpus). The delta is the wall the seam removes; the success-tail
+# contract is the `d11_exit_fast` gate matrix's.
+[[bench]]
+name = "exit_fast"
 harness = false
