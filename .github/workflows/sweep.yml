@@ -32,13 +32,27 @@ name: Shape sweep
 # allocator) records the per-pass counts beside the wall lane's sweeps,
 # the same gated runs, the same shapes, its own stored ledgers.
 #
+# The §9.3 per-PR job's instruction half rides the same job too — the
+# plan's bullet names valgrind-class tooling for the per-PR face
+# precisely because instruction counts need no performance monitors:
+# the instruction lane's binary (xtask-instr) runs the same gated runs
+# under callgrind (one instrumented process per run, the strict
+# verifier beside the determinism comparison riding each), parses each
+# run's out-file through the `pgr_core::instr_count` file face, and
+# stores its own ledgers beside the other lanes'. The runs' counts are
+# deterministic — the noise-resistance the plan prices the per-PR face
+# with; three runs verify the reproducibility (the 10-run nightly
+# contract rides the wall lane, whose walls this lane does not price).
+# The perf-monitor faces (perf stat's calibrated thresholds) stay the
+# §9.1 rig job's.
+#
 # The rig-bound half stays named, not faked: the wall-clock comparison
 # against ld-prime / ld64.lld / mold-macho baselines and the G1 gate
 # need the §9.1 Apple Silicon rigs (docs/BENCHMARKS.md, "Known
 # follow-ups: … rig-bound: S1 writer matrix, S4 P-core sizing, PGO, the
-# G1 gate, the per-PR instruction/cache-miss counts"). This runner's
-# walls are dev-sandbox-class numbers — recorded honestly, never
-# compared against linker baselines that do not run here.
+# G1 gate, the budget gate's enforce face"). This runner's walls are
+# dev-sandbox-class numbers — recorded honestly, never compared against
+# linker baselines that do not run here.
 
 on:
   workflow_dispatch:
@@ -92,8 +106,17 @@ jobs:
           cargo run --locked -p xtask --bin xtask-alloc \
             -- --out sweep-ledgers/archive-heavy.allocs.json \
             --preset archive-heavy --runs 10
+      - name: The instruction lane sweeps the shapes (the per-run counts)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends valgrind
+          cargo run --locked -p xtask --bin xtask-instr \
+            -- --out sweep-ledgers/many-tiny.instr.json --preset many-tiny --runs 3
+          cargo run --locked -p xtask --bin xtask-instr \
+            -- --out sweep-ledgers/large-debug.instr.json --preset large-debug --runs 3
+          cargo run --locked -p xtask --bin xtask-instr \
+            -- --out sweep-ledgers/archive-heavy.instr.json --preset archive-heavy --runs 3
       - name: The ledgers parse (the stored face's own gate)
-        run: cargo test --release --locked -p pgr-core --test shape_sweep --test alloc_sweep
+        run: cargo test --release --locked -p pgr-core --test shape_sweep --test alloc_sweep --test instr_sweep
       - name: Upload the stored ledgers
         uses: actions/upload-artifact@v4
         with:
