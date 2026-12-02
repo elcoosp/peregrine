@@ -516,6 +516,15 @@ harness = false
 name = "trace"
 harness = false
 
+# The M137 utilization bench: the §9.4 thread-utilization face's own
+# price — the compute walk (one bucket pass over the rows, one row per
+# registry lane) and the chart's render price over the collector's
+# multi-lane timeline shapes (the 3-worker/64-task link beside the
+# 16-worker/32-task rig shape) — a read-side face, O(lanes + rows).
+[[bench]]
+name = "utilization"
+harness = false
+
 # The M92 why-live bench: the `-why_live` query's price — the mark
 # phase's why-record (one store per newly-marked atom, riding the M5
 # mark's own walk, never a second pass) and the query's own O(depth)
