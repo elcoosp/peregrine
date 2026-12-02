@@ -20,7 +20,7 @@ use crate::consts::{S_DTRACE_DOF, SECTION_TYPE_MASK};
 /// Re-export of the `DOF` identification region's byte width.
 pub use crate::consts::DOF_ID_SIZE;
 /// Re-export of the `DOF` identification magic (the four bytes `DoFD`)
-/// so the [`dof`] module names the whole contract in one place.
+/// so the [`dof`](crate::dof) module names the whole contract in one place.
 pub use crate::consts::DOF_MAGIC;
 
 /// Returns `true` when the section flags name a `DTrace` `DOF` payload
