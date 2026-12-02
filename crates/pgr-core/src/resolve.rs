@@ -396,7 +396,8 @@ impl ReadOnlyRelocsPolicy {
 /// (`-weak_reference_mismatches <policy>`): ld64's policy for a symbol
 /// referenced both weakly and strongly across the input set (the
 /// `N_WEAK_REF` bit on a symbol's `n_desc` — the weak-import contract's
-/// resolve-side cousin). A typed three-value alphabet on [`LinkConfig`]:
+/// resolve-side cousin). A typed three-value alphabet on
+/// [`LinkConfig`](crate::layout::LinkConfig):
 /// `error` (the peregrine default — the link refuses when a name's
 /// reference sites mix weak and strong, the collision named), `weak`
 /// (the advisory face records the mismatch, the resolution policy
@@ -1366,7 +1367,8 @@ impl Resolution {
     /// a measurement, never a layout product — the M109/M116 pattern's
     /// face). The walk mirrors the `multiply_defined` policy's
     /// collision-detection (the same strong-strong tie
-    /// [`Self::install_sect_def`] prices), derived from the resolved
+    /// the install walk's collision tie (the private `install_sect_def`)
+    /// prices), derived from the resolved
     /// state so both resolve paths reach the same entries (the M107
     /// config pattern — the replay rides the decision, the M81 pattern).
     /// Under the default `error` policy a collision refuses the link
