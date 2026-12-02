@@ -47,8 +47,9 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 
 use crate::alloc_count::{AllocCollector, AllocReport, AllocSource};
+use crate::instr_count::{InstrSnapshot, InstrSource};
 use crate::layout::LinkConfig;
-use crate::link::{LinkArchive, LinkInput, LinkResult, Parallelism, link_observed};
+use crate::link::{LinkArchive, LinkInput, LinkResult, Parallelism, link_cached, link_observed};
 use crate::observe::{ObserverPair, Phase};
 use crate::time_report::{TimeCollector, TimeReport};
 
@@ -1689,6 +1690,537 @@ impl AllocSweepDelta {
             );
         }
         s.push_str("]}");
+        s
+    }
+}
+
+// ── The instruction lane (§9.3 bullet 1: "instruction counts and
+//    cache-miss counts on a fixed corpus (`perf stat` or valgrind-class
+//    tooling on Linux)" — the per-PR job's instruction half, the
+//    allocation half's sibling) ───────────────────────────────────────
+//
+// The wall lane measures how long the passes took and the allocation
+// lane measures what they allocated; the instruction lane measures how
+// much machine they executed — the plan's noise-resistant signal, the
+// one a dev-class runner carries (the plan names valgrind-class
+// tooling for exactly this: callgrind's instrumentation needs no
+// performance monitors, the way DHAT needed none for the allocation
+// half). The lane rides the [`crate::instr_count`] seam: the seat is
+// the caller's (the callgrind out-file face the measurement binaries
+// parse, or any [`crate::instr_count::InstrSource`] a consumer counts
+// through), the windows are the gated runs' own — the sample pair
+// brackets the link, the gate's own work never rides the count — and
+// the reduction, the stored ledger and the comparison ride the same
+// conventions the other two lanes carry (the lower median, the one
+// JSON line, the rigid reader, the signed permille).
+//
+// The plan's regression rule prices this lane's delta: "A PR that
+// regresses any pass's instruction count by > 3% needs an explicit
+// waiver" — [`InstrSweepDelta::WAIVER_PERMILLE`] is that threshold,
+// and the delta names the waiver when a move crosses it.
+
+/// One instruction-lane run: the run's wall clock (the counted lane's
+/// own — the sample pair's bracketing rides it) and the run's
+/// whole-window instruction count (the seat's own sample pair, the
+/// gate's work outside the window).
+#[derive(Debug, Clone)]
+pub struct InstrSweepSample {
+    /// The run's wall clock.
+    pub wall: Duration,
+    /// The run's whole-window snapshot (the seat's window: the
+    /// instruction count the plan prices, the cache-miss families
+    /// beside it).
+    pub snapshot: InstrSnapshot,
+}
+
+/// One phase's reduced instruction row — the lane's summary carries the
+/// run set's medians (the §9.3 face a build system renders, stores and
+/// diffs; the counts price the whole corpus, "on a fixed corpus" the
+/// plan's own wording).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InstrSweepSummary {
+    /// The runs the reduction read.
+    pub runs: usize,
+    /// The median run wall, in µs.
+    pub median_wall_us: u64,
+    /// The median run's whole-window instruction count.
+    pub median_instructions: u64,
+    /// The median run's whole-window L1 instruction misses.
+    pub median_i1_misses: u64,
+    /// The median run's whole-window L1 data misses.
+    pub median_d1_misses: u64,
+    /// The median run's whole-window last-level misses.
+    pub median_ll_misses: u64,
+}
+
+/// The instruction lane's outcome: every run's sample plus the
+/// reduction over the run set.
+#[derive(Debug, Clone)]
+pub struct InstrSweepOutcome {
+    /// The shape's name (the plan's label).
+    pub label: String,
+    /// The run count (the plan's).
+    pub runs: usize,
+    /// One sample per run, in run order.
+    pub samples: Vec<InstrSweepSample>,
+    /// The reduction over the samples.
+    pub summary: InstrSweepSummary,
+}
+
+/// The instruction lane's stored face: the label, the run count and the
+/// reduced summary — the data [`parse_instr_ledger`] restores from the
+/// JSON line [`instr_ledger_json`] emits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstrLedger {
+    /// The shape's name, verbatim.
+    pub label: String,
+    /// The run count.
+    pub runs: usize,
+    /// The reduced summary.
+    pub summary: InstrSweepSummary,
+}
+
+/// Reduces the instruction lane's recorded runs into its summary: the
+/// median wall beside the median whole-window count, both riding the
+/// lower-median rule. Pure: the same samples answer the same summary,
+/// so a gate pins it without a seat.
+#[must_use]
+pub fn reduce_instrs(label: &str, samples: &[InstrSweepSample]) -> InstrSweepSummary {
+    let _ = label;
+    let mut walls: Vec<u64> = samples.iter().map(|s| wall_us(s.wall)).collect();
+    walls.sort_unstable();
+    let mut counts: Vec<u64> = samples.iter().map(|s| s.snapshot.instructions).collect();
+    counts.sort_unstable();
+    let mut i1s: Vec<u64> = samples.iter().map(|s| s.snapshot.i1_misses).collect();
+    i1s.sort_unstable();
+    let mut d1s: Vec<u64> = samples.iter().map(|s| s.snapshot.d1_misses).collect();
+    d1s.sort_unstable();
+    let mut lls: Vec<u64> = samples.iter().map(|s| s.snapshot.ll_misses).collect();
+    lls.sort_unstable();
+    InstrSweepSummary {
+        runs: samples.len(),
+        median_wall_us: lower_median(&walls),
+        median_instructions: lower_median(&counts),
+        median_i1_misses: lower_median(&i1s),
+        median_d1_misses: lower_median(&d1s),
+        median_ll_misses: lower_median(&lls),
+    }
+}
+
+/// Runs the pipeline `plan.runs` times over one corpus under an
+/// instruction seat — the instruction lane's gated sweep. Each run's
+/// whole-window count is the seat's own sample pair (the window opens
+/// before the link and closes before the gate — the gate's own work
+/// never rides the count), and a refused run records nothing. §9.3's
+/// correctness half: the lane never records an ungated measurement.
+///
+/// # Errors
+/// [`SweepError::Runs`] on a zero-run plan, [`SweepError::Link`] when a
+/// run's link refuses (the pipeline's own wording), and
+/// [`SweepError::Gate`] when a run's gate refuses (the gate's own
+/// wording, the run named).
+pub fn run_instr_sweep(
+    inputs: &[LinkInput],
+    archives: &[LinkArchive],
+    cfg: &LinkConfig,
+    parallel: Parallelism,
+    plan: &SweepPlan,
+    gate: &mut dyn SweepRunGate,
+    instr: &dyn InstrSource,
+) -> Result<InstrSweepOutcome, SweepError> {
+    if plan.runs == 0 {
+        return Err(SweepError::Runs { runs: plan.runs });
+    }
+    let mut samples = Vec::with_capacity(plan.runs);
+    for run in 0..plan.runs {
+        let before = instr.sample();
+        let started = Instant::now();
+        let result = link_cached(inputs, archives, cfg, parallel, None)?;
+        let wall = started.elapsed();
+        let after = instr.sample();
+        let snapshot = after.window_since(before);
+        gate.on_run(run, &result)
+            .map_err(|reason| SweepError::Gate { run, reason })?;
+        samples.push(InstrSweepSample { wall, snapshot });
+    }
+    let summary = reduce_instrs(&plan.label, &samples);
+    Ok(InstrSweepOutcome {
+        label: plan.label.clone(),
+        runs: plan.runs,
+        samples,
+        summary,
+    })
+}
+
+impl InstrSweepOutcome {
+    /// The stored face: the label, the run count and the summary.
+    #[must_use]
+    pub fn ledger(&self) -> InstrLedger {
+        InstrLedger {
+            label: self.label.clone(),
+            runs: self.runs,
+            summary: self.summary.clone(),
+        }
+    }
+
+    /// Renders the deterministic text face: the shape, the run count,
+    /// the median wall beside the median count — the §9.3 face a human
+    /// reads beside the stored JSON line. The walls render through the
+    /// time-report's own table (the crate's one copy of the wall text).
+    #[must_use]
+    pub fn render(&self) -> String {
+        let mut s = String::with_capacity(96);
+        let _ = writeln!(
+            s,
+            "the instruction sweep: {} — {} runs",
+            self.label, self.runs
+        );
+        let _ = writeln!(
+            s,
+            "  median wall          {}",
+            crate::time_report::wall_text(Duration::from_micros(self.summary.median_wall_us)),
+        );
+        let _ = writeln!(
+            s,
+            "  median instructions  {}",
+            self.summary.median_instructions
+        );
+        let _ = writeln!(
+            s,
+            "  median i1 misses     {}   (L1 instruction fetches)",
+            self.summary.median_i1_misses
+        );
+        let _ = writeln!(
+            s,
+            "  median d1 misses     {}   (L1 data reads + writes)",
+            self.summary.median_d1_misses
+        );
+        let _ = writeln!(
+            s,
+            "  median ll misses     {}   (last-level)",
+            self.summary.median_ll_misses
+        );
+        s
+    }
+}
+
+/// Renders the instruction ledger's JSON line: fixed key order, one
+/// line, the report-JSON escape rules (the label rides
+/// [`crate::map::escape_json`]; the counts ride whole numbers).
+#[must_use]
+pub fn instr_ledger_json(label: &str, runs: usize, summary: &InstrSweepSummary) -> String {
+    let mut s = String::with_capacity(160);
+    let _ = write!(
+        s,
+        "{{\"label\":{},\"runs\":{},\"median_wall_us\":{},\"median_instructions\":{},\"median_i1_misses\":{},\"median_d1_misses\":{},\"median_ll_misses\":{}}}",
+        crate::map::escape_json(label),
+        runs,
+        summary.median_wall_us,
+        summary.median_instructions,
+        summary.median_i1_misses,
+        summary.median_d1_misses,
+        summary.median_ll_misses,
+    );
+    s
+}
+
+/// Writes the instruction ledger file: the JSON line plus a trailing
+/// newline. The write refuses an existing path (the nightly job writes
+/// one per-shape path per run) and creates the parent directories.
+///
+/// # Errors
+/// [`SweepError::Exists`] when the path exists, [`SweepError::Io`] when
+/// the filesystem refuses the write.
+pub fn write_instr_ledger(
+    label: &str,
+    runs: usize,
+    summary: &InstrSweepSummary,
+    path: &Path,
+) -> Result<u64, SweepError> {
+    if path.exists() {
+        return Err(SweepError::Exists {
+            path: path.display().to_string(),
+        });
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| SweepError::Io {
+            path: path.display().to_string(),
+            source,
+        })?;
+    }
+    let mut line = instr_ledger_json(label, runs, summary);
+    line.push('\n');
+    std::fs::write(path, line.as_bytes()).map_err(|source| SweepError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    Ok(line.len() as u64)
+}
+
+/// Parses the instruction ledger JSON the writer emits — the same rigid
+/// schema any conforming writer produces (keys in any order, the
+/// ledger's exact fields, no floats, no trailing commas). The reader
+/// restores the writer's data exactly: the round-trip is gated in
+/// `tests/instr_sweep.rs`.
+///
+/// # Errors
+/// [`SweepError::Ledger`] on a malformed document (byte-positioned), on
+/// unknown, duplicate or missing keys.
+pub fn parse_instr_ledger(raw: &str) -> Result<InstrLedger, SweepError> {
+    let mut rd = SweepLedgerReader {
+        s: raw.as_bytes(),
+        pos: 0,
+    };
+    let ledger = rd.parse_instr_ledger()?;
+    rd.skip_ws();
+    if rd.pos != rd.s.len() {
+        return rd.invalid("trailing bytes after the ledger object");
+    }
+    Ok(ledger)
+}
+
+impl SweepLedgerReader<'_> {
+    /// The instruction ledger object: the writer's four fields, any
+    /// order, each at most once, none missing.
+    fn parse_instr_ledger(&mut self) -> Result<InstrLedger, SweepError> {
+        self.expect(b'{')?;
+        let mut label: Option<String> = None;
+        let mut runs: Option<usize> = None;
+        let mut median: Option<u64> = None;
+        let mut instructions: Option<u64> = None;
+        let mut i1: Option<u64> = None;
+        let mut d1: Option<u64> = None;
+        let mut ll: Option<u64> = None;
+        let mut first = true;
+        while let Some(key) = self.next_key(first)? {
+            first = false;
+            match key.as_str() {
+                "label" => Self::set(self.pos, &mut label, "label", self.parse_string()?)?,
+                "runs" => {
+                    let raw = self.parse_u64()?;
+                    let count = usize::try_from(raw).map_err(|_| SweepError::Ledger {
+                        at: self.pos,
+                        detail: format!("{raw} exceeds usize"),
+                    })?;
+                    Self::set(self.pos, &mut runs, "runs", count)?;
+                }
+                "median_wall_us" => {
+                    Self::set(self.pos, &mut median, "median_wall_us", self.parse_u64()?)?;
+                }
+                "median_instructions" => {
+                    Self::set(
+                        self.pos,
+                        &mut instructions,
+                        "median_instructions",
+                        self.parse_u64()?,
+                    )?;
+                }
+                "median_i1_misses" => {
+                    Self::set(self.pos, &mut i1, "median_i1_misses", self.parse_u64()?)?;
+                }
+                "median_d1_misses" => {
+                    Self::set(self.pos, &mut d1, "median_d1_misses", self.parse_u64()?)?;
+                }
+                "median_ll_misses" => {
+                    Self::set(self.pos, &mut ll, "median_ll_misses", self.parse_u64()?)?;
+                }
+                other => {
+                    return Err(SweepError::Ledger {
+                        at: self.pos,
+                        detail: format!(
+                            "unknown key {other:?} — the instruction ledger's fields are the writer's"
+                        ),
+                    });
+                }
+            }
+        }
+        let runs = Self::require(runs, "runs")?;
+        Ok(InstrLedger {
+            label: Self::require(label, "label")?,
+            runs,
+            summary: InstrSweepSummary {
+                runs,
+                median_wall_us: Self::require(median, "median_wall_us")?,
+                median_instructions: Self::require(instructions, "median_instructions")?,
+                median_i1_misses: Self::require(i1, "median_i1_misses")?,
+                median_d1_misses: Self::require(d1, "median_d1_misses")?,
+                median_ll_misses: Self::require(ll, "median_ll_misses")?,
+            },
+        })
+    }
+}
+
+/// One count band's paired move: the two sides and their signed move in
+/// permille — integer math, no float rounding. The counts' own band
+/// (the walls' band rides [`SweepBandDelta`]'s µs-named fields; a
+/// count is not a wall).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstrBandDelta {
+    /// The previous nightly's count.
+    pub previous: u64,
+    /// The current nightly's count.
+    pub current: u64,
+    /// The signed move, in permille.
+    pub permille: i64,
+}
+
+/// The stored instruction ledgers' comparison (§9.3: "vs baselines" and
+/// the bullet's own regression rule): one shape's own history, the
+/// median wall's move (the µs band) beside the instruction count's
+/// move (the count band) — the move in signed permille, integer math.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstrSweepDelta {
+    /// The shape's name (the ledgers' shared label).
+    pub label: String,
+    /// The run counts: the previous and the current nightly's.
+    pub runs: (usize, usize),
+    /// The median wall's move.
+    pub median_wall: SweepBandDelta,
+    /// The instruction count's move (the waiver rule's face).
+    pub instructions: InstrBandDelta,
+    /// The L1 instruction misses' move.
+    pub i1_misses: InstrBandDelta,
+    /// The L1 data misses' move.
+    pub d1_misses: InstrBandDelta,
+    /// The last-level misses' move.
+    pub ll_misses: InstrBandDelta,
+}
+
+impl InstrSweepDelta {
+    /// The plan's own threshold (§9.3's first bullet: "A PR that
+    /// regresses any pass's instruction count by > 3% needs an explicit
+    /// waiver") — 30 permille, the count band's move pricing against
+    /// it.
+    pub const WAIVER_PERMILLE: i64 = 30;
+
+    /// Compares one shape's own instruction history: the previous
+    /// nightly's stored ledger beside the current one's. The labels
+    /// must match (a cross-shape comparison refuses with both names).
+    ///
+    /// # Errors
+    /// [`SweepError::LabelsDiffer`] when the two ledgers name different
+    /// shapes.
+    pub fn between(previous: &InstrLedger, current: &InstrLedger) -> Result<Self, SweepError> {
+        if previous.label != current.label {
+            return Err(SweepError::LabelsDiffer {
+                previous: previous.label.clone(),
+                current: current.label.clone(),
+            });
+        }
+        let count_band = |previous_count: u64, current_count: u64| InstrBandDelta {
+            previous: previous_count,
+            current: current_count,
+            permille: permille_move(previous_count, current_count),
+        };
+        Ok(Self {
+            label: current.label.clone(),
+            runs: (previous.runs, current.runs),
+            median_wall: band_delta(
+                previous.summary.median_wall_us,
+                current.summary.median_wall_us,
+            ),
+            instructions: count_band(
+                previous.summary.median_instructions,
+                current.summary.median_instructions,
+            ),
+            i1_misses: count_band(
+                previous.summary.median_i1_misses,
+                current.summary.median_i1_misses,
+            ),
+            d1_misses: count_band(
+                previous.summary.median_d1_misses,
+                current.summary.median_d1_misses,
+            ),
+            ll_misses: count_band(
+                previous.summary.median_ll_misses,
+                current.summary.median_ll_misses,
+            ),
+        })
+    }
+
+    /// The plan's waiver rule: the instruction count's move crossed the
+    /// plan's 3 % line — the regression needs an explicit waiver. An
+    /// improvement (a negative move) never does.
+    #[must_use]
+    pub fn needs_waiver(&self) -> bool {
+        self.instructions.permille > Self::WAIVER_PERMILLE
+    }
+
+    /// Renders the deterministic text face: the shape and the run pair,
+    /// the wall's move beside the count's move — and, when the plan's
+    /// threshold crossed, the waiver the rule asks for, named.
+    #[must_use]
+    pub fn render(&self) -> String {
+        let mut s = String::with_capacity(160);
+        let _ = writeln!(
+            s,
+            "the instruction-sweep delta: {} ({} runs → {} runs)",
+            self.label, self.runs.0, self.runs.1,
+        );
+        let _ = writeln!(
+            s,
+            "  median wall          {} → {}   ({:+}‰)",
+            crate::time_report::wall_text(Duration::from_micros(self.median_wall.previous_us)),
+            crate::time_report::wall_text(Duration::from_micros(self.median_wall.current_us)),
+            self.median_wall.permille,
+        );
+        let _ = writeln!(
+            s,
+            "  instructions         {} → {}   ({:+}‰)",
+            self.instructions.previous, self.instructions.current, self.instructions.permille,
+        );
+        let _ = writeln!(
+            s,
+            "  i1 misses            {} → {}   ({:+}‰)",
+            self.i1_misses.previous, self.i1_misses.current, self.i1_misses.permille,
+        );
+        let _ = writeln!(
+            s,
+            "  d1 misses            {} → {}   ({:+}‰)",
+            self.d1_misses.previous, self.d1_misses.current, self.d1_misses.permille,
+        );
+        let _ = writeln!(
+            s,
+            "  ll misses            {} → {}   ({:+}‰)",
+            self.ll_misses.previous, self.ll_misses.current, self.ll_misses.permille,
+        );
+        if self.needs_waiver() {
+            let _ = writeln!(
+                s,
+                "  waiver needed: the instruction count moved {:+}‰, past the plan's > 3 % \
+                 waiver line (§9.3)",
+                self.instructions.permille,
+            );
+        }
+        s
+    }
+
+    /// Renders the delta as the deterministic compact JSON line: fixed
+    /// key order, one line, the report-JSON escape rules (the label
+    /// rides [`crate::map::escape_json`]).
+    #[must_use]
+    pub fn render_json(&self) -> String {
+        let band = |b: &InstrBandDelta| {
+            format!(
+                "{{\"previous\":{},\"current\":{},\"permille\":{}}}",
+                b.previous, b.current, b.permille
+            )
+        };
+        let mut s = String::with_capacity(288);
+        let _ = write!(
+            s,
+            "{{\"label\":{},\"runs\":{{\"previous\":{},\"current\":{}}},\"median_wall\":{{\"previous_us\":{},\"current_us\":{},\"permille\":{}}},\"instructions\":{},\"i1_misses\":{},\"d1_misses\":{},\"ll_misses\":{}}}",
+            crate::map::escape_json(&self.label),
+            self.runs.0,
+            self.runs.1,
+            self.median_wall.previous_us,
+            self.median_wall.current_us,
+            self.median_wall.permille,
+            band(&self.instructions),
+            band(&self.i1_misses),
+            band(&self.d1_misses),
+            band(&self.ll_misses),
+        );
         s
     }
 }
