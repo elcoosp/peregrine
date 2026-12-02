@@ -56,6 +56,17 @@ miette = { version = "7", default-features = false, features = ["derive", "fancy
 # counting unsafe lives inside the dependency; the tree's
 # `unsafe_code = "forbid"` gate stays intact.
 dhat = "0.3"
+# TDD §10.4: "mimalloc as the global allocator (`mimalloc` crate, secure
+# mode off)" — the §12 M4 scope row's allocator edge, the performance
+# architecture doc §8's allocator row ("Allocator: `mimalloc` (TDD §10.4).
+# Re-measure on macOS in Year 1; the paper's numbers are for Linux") and
+# §6.5's mimalloc-backed output buffer. The `secure` feature stays out
+# (the plan's parenthetical); `v2` is the maintained branch. The seat rides
+# the shipped linker binaries only (`pgr`, `pgrd` — `crates/pgr-driver/src/
+# alloc.rs`, `crates/pgr-daemon/src/alloc.rs`); no library crate carries it,
+# so a consumer embedding `pgr-core`/`pgr-verify` keeps their own allocator,
+# and the read-side `pgr-verify` CLI stays on the system allocator.
+mimalloc = { version = "0.1", features = ["v2"] }
 
 # Workspace-wide lint policy (Peregrine hot-path rules, perf doc §5):
 #   * `unsafe` is forbidden everywhere at M0. When `pgr-emit`/`pgr-format` later
