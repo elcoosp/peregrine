@@ -1,10 +1,15 @@
 //! The shared compute pool (M4, perf doc §3 D9 + §6).
 //!
-//! Apple Silicon rule (D9): the pool is sized to the **P-core count**
-//! (`hw.perflevel0.logicalcpu`) — E-cores join barrier-synchronized passes
-//! only as stragglers, and the Pass 5 writer threads are the intended
-//! E-core work. Linux hosts (the cross-linking dev path) have no E/P split;
-//! the pool falls back to [`std::thread::available_parallelism`].
+//! Apple Silicon rule (D9): the pool is *to be* sized to the **P-core
+//! count** (`hw.perflevel0.logicalcpu`) — E-cores join barrier-synchronized
+//! passes only as stragglers, and the Pass 5 writer threads are the
+//! intended E-core work. The default flip is spike S4's measurement-gated
+//! decision ("Default to the config with the best median and p95 on
+//! Pro/Max"), so the code today sizes to
+//! [`std::thread::available_parallelism`] on every host — Linux (the
+//! cross-linking dev path) has no E/P split anyway, and the CHANGELOG's
+//! D9 entry records the deferral: "the macOS P-core default joins with
+//! S4". `PGR_JOBS` overrides explicitly either way.
 //!
 //! `PGR_JOBS` overrides the size explicitly (benches, CI sweeps, debugging);
 //! an invalid value is ignored so a mistyped environment can never change
@@ -23,8 +28,9 @@ const JOBS_ENV: &str = "PGR_JOBS";
 const MIN_JOBS: usize = 1;
 
 /// The configured worker count: `PGR_JOBS` when it parses to a nonzero
-/// value, otherwise the platform parallelism (the P-core count on macOS
-/// hosts per D9 — the fallback here is `available_parallelism`).
+/// value, otherwise the platform parallelism (`available_parallelism` —
+/// the D9 P-core sizing on macOS hosts is spike S4's measurement-gated
+/// flip and has not landed; the doc records the deferral).
 #[must_use]
 pub fn worker_count() -> usize {
     if let Ok(raw) = std::env::var(JOBS_ENV) {
