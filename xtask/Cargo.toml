@@ -12,7 +12,9 @@ publish = false
 # `xtask` stays the default `cargo run -p xtask` face, and the
 # allocation lane's `xtask-alloc` is the counted seat's own process —
 # the seat is process-global, the wall lane's baselines ride the plain
-# allocator.
+# allocator — and the instruction lane's `xtask-instr` is the
+# instrumented run's own process (the callgrind wrapper spawns it per
+# run; the counts are the instrumented process's own).
 default-run = "xtask"
 
 [[bin]]
@@ -22,6 +24,10 @@ path = "src/main.rs"
 [[bin]]
 name = "xtask-alloc"
 path = "src/bin/alloc.rs"
+
+[[bin]]
+name = "xtask-instr"
+path = "src/bin/instr.rs"
 
 [dependencies]
 pgr-fixtures = { workspace = true }
