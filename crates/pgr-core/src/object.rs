@@ -270,7 +270,8 @@ impl InputSymbol {
 ///
 /// The Pass 1 parser already classifies each `Nlist64` as a stab via
 /// [`InputSymbol::stab`]; this struct carries the **typed** stab the
-/// producer re-emits: the [`StabKind`], the raw name bytes (interned in
+/// producer re-emits: the [`StabKind`](pgr_format::consts::StabKind), the raw
+/// name bytes (interned in
 /// `finish` like the symbol names), the 1-based `n_sect` (for the
 /// section-bearing stabs the plan re-addresses), the `n_desc` and the
 /// `value`. The `value` is section-relative for section stabs (`N_FUN`,
@@ -675,7 +676,8 @@ impl InputObject {
 
     /// M129: the debug-map stab sweep — walks the symtab once for the
     /// rows [`pgr_format::consts::stab_kind`] classifies, in file order.
-    /// Each captured stab carries its typed [`StabKind`], the raw name
+    /// Each captured stab carries its typed
+    /// [`StabKind`](pgr_format::consts::StabKind), the raw name
     /// bytes (interned in [`InputObject::finish`]), the 1-based `n_sect`
     /// (for the section-bearing stabs the plan re-addresses), the
     /// `n_desc` and the `value` (section-relative — normalized the same
