@@ -47,9 +47,9 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 
 use crate::alloc_count::{AllocCollector, AllocReport, AllocSource};
-use crate::instr_count::{InstrSnapshot, InstrSource};
+use crate::instr_count::{InstrCollector, InstrReport, InstrSnapshot, InstrSource};
 use crate::layout::LinkConfig;
-use crate::link::{LinkArchive, LinkInput, LinkResult, Parallelism, link_cached, link_observed};
+use crate::link::{LinkArchive, LinkInput, LinkResult, Parallelism, link_observed};
 use crate::observe::{ObserverPair, Phase};
 use crate::time_report::{TimeCollector, TimeReport};
 
@@ -1716,13 +1716,17 @@ impl AllocSweepDelta {
 //
 // The plan's regression rule prices this lane's delta: "A PR that
 // regresses any pass's instruction count by > 3% needs an explicit
-// waiver" — [`InstrSweepDelta::WAIVER_PERMILLE`] is that threshold,
-// and the delta names the waiver when a move crosses it.
+// waiver" — [`InstrSweepDelta::WAIVER_PERMILLE`] is that threshold, the
+// whole-window band and the per-phase rows both price against it, and
+// the delta names the waiver when a move crosses it.
 
 /// One instruction-lane run: the run's wall clock (the counted lane's
-/// own — the sample pair's bracketing rides it) and the run's
-/// whole-window instruction count (the seat's own sample pair, the
-/// gate's work outside the window).
+/// own — the sample pair's bracketing rides it), the run's whole-window
+/// instruction count (the seat's own sample pair, the gate's work
+/// outside the window), and the run's per-pass windows (the collector's
+/// rows — the per-pass attribution the lane's ledger named; a seat that
+/// can attribute in-process prices them, a seat that cannot records
+/// measured zeros).
 #[derive(Debug, Clone)]
 pub struct InstrSweepSample {
     /// The run's wall clock.
@@ -1731,12 +1735,33 @@ pub struct InstrSweepSample {
     /// instruction count the plan prices, the cache-miss families
     /// beside it).
     pub snapshot: InstrSnapshot,
+    /// The run's per-pass instruction windows (the
+    /// [`crate::instr_count::InstrCollector`]'s rows, link order).
+    pub report: InstrReport,
+}
+
+/// One phase's reduced instruction row: the phase and its per-run
+/// median counts, all four families, the lower-median rule (integer
+/// exact, no float rounding).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstrSweepPhaseRow {
+    /// The phase (the M54 vocabulary — [`Phase::as_str`] is the token).
+    pub phase: Phase,
+    /// The phase's per-run median instruction count.
+    pub median_instructions: u64,
+    /// The phase's per-run median L1 instruction misses.
+    pub median_i1_misses: u64,
+    /// The phase's per-run median L1 data misses.
+    pub median_d1_misses: u64,
+    /// The phase's per-run median last-level misses.
+    pub median_ll_misses: u64,
 }
 
 /// One phase's reduced instruction row — the lane's summary carries the
 /// run set's medians (the §9.3 face a build system renders, stores and
 /// diffs; the counts price the whole corpus, "on a fixed corpus" the
-/// plan's own wording).
+/// plan's own wording) beside one reduced row per phase (the per-pass
+/// attribution the lane's ledger named).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct InstrSweepSummary {
     /// The runs the reduction read.
@@ -1751,6 +1776,10 @@ pub struct InstrSweepSummary {
     pub median_d1_misses: u64,
     /// The median run's whole-window last-level misses.
     pub median_ll_misses: u64,
+    /// One reduced row per phase, in first-seen (link) order — the
+    /// runs' per-pass windows' medians (empty when no run's seat
+    /// attributed).
+    pub phases: Vec<InstrSweepPhaseRow>,
 }
 
 /// The instruction lane's outcome: every run's sample plus the
@@ -1782,8 +1811,10 @@ pub struct InstrLedger {
 
 /// Reduces the instruction lane's recorded runs into its summary: the
 /// median wall beside the median whole-window count, both riding the
-/// lower-median rule. Pure: the same samples answer the same summary,
-/// so a gate pins it without a seat.
+/// lower-median rule, and one reduced row per phase (the runs' per-pass
+/// windows' medians, first-seen link order — each family riding the
+/// lower median). Pure: the same samples answer the same summary, so a
+/// gate pins it without a seat.
 #[must_use]
 pub fn reduce_instrs(label: &str, samples: &[InstrSweepSample]) -> InstrSweepSummary {
     let _ = label;
@@ -1797,6 +1828,42 @@ pub fn reduce_instrs(label: &str, samples: &[InstrSweepSample]) -> InstrSweepSum
     d1s.sort_unstable();
     let mut lls: Vec<u64> = samples.iter().map(|s| s.snapshot.ll_misses).collect();
     lls.sort_unstable();
+    // The per-pass rows: the runs' windows grouped by phase, in
+    // first-seen (link) order — the same grouping rule the allocation
+    // lane's reduction rides.
+    let mut phases: Vec<Phase> = Vec::new();
+    let mut per_phase: Vec<Vec<InstrSnapshot>> = Vec::new();
+    for s in samples {
+        for r in &s.report.rows {
+            if let Some(i) = phases.iter().position(|p| *p == r.phase) {
+                per_phase[i].push(r.snapshot);
+            } else {
+                phases.push(r.phase);
+                per_phase.push(vec![r.snapshot]);
+            }
+        }
+    }
+    let rows = phases
+        .drain(..)
+        .zip(per_phase.drain(..))
+        .map(|(phase, windows)| {
+            let mut instructions: Vec<u64> = windows.iter().map(|w| w.instructions).collect();
+            instructions.sort_unstable();
+            let mut i1: Vec<u64> = windows.iter().map(|w| w.i1_misses).collect();
+            i1.sort_unstable();
+            let mut d1: Vec<u64> = windows.iter().map(|w| w.d1_misses).collect();
+            d1.sort_unstable();
+            let mut ll: Vec<u64> = windows.iter().map(|w| w.ll_misses).collect();
+            ll.sort_unstable();
+            InstrSweepPhaseRow {
+                phase,
+                median_instructions: lower_median(&instructions),
+                median_i1_misses: lower_median(&i1),
+                median_d1_misses: lower_median(&d1),
+                median_ll_misses: lower_median(&ll),
+            }
+        })
+        .collect();
     InstrSweepSummary {
         runs: samples.len(),
         median_wall_us: lower_median(&walls),
@@ -1804,6 +1871,7 @@ pub fn reduce_instrs(label: &str, samples: &[InstrSweepSample]) -> InstrSweepSum
         median_i1_misses: lower_median(&i1s),
         median_d1_misses: lower_median(&d1s),
         median_ll_misses: lower_median(&lls),
+        phases: rows,
     }
 }
 
@@ -1811,7 +1879,12 @@ pub fn reduce_instrs(label: &str, samples: &[InstrSweepSample]) -> InstrSweepSum
 /// instruction seat — the instruction lane's gated sweep. Each run's
 /// whole-window count is the seat's own sample pair (the window opens
 /// before the link and closes before the gate — the gate's own work
-/// never rides the count), and a refused run records nothing. §9.3's
+/// never rides the count), and each run's per-pass windows ride the
+/// instruction collector subscribed beside the time collector (the
+/// observer-pair shape — one event stream, both faces; the observed
+/// pipeline is the same pipeline, the M54 parity contract). A seat that
+/// cannot sample mid-run records measured zeros for its rows — never
+/// fabricated counts — and a refused run records nothing. §9.3's
 /// correctness half: the lane never records an ungated measurement.
 ///
 /// # Errors
@@ -1834,14 +1907,23 @@ pub fn run_instr_sweep(
     let mut samples = Vec::with_capacity(plan.runs);
     for run in 0..plan.runs {
         let before = instr.sample();
+        let mut time = TimeCollector::default();
+        let mut instrs = InstrCollector::new(instr);
+        let mut pair = ObserverPair::new(&mut time, &mut instrs);
         let started = Instant::now();
-        let result = link_cached(inputs, archives, cfg, parallel, None)?;
+        let result = link_observed(inputs, archives, cfg, parallel, None, &mut pair);
         let wall = started.elapsed();
+        let result = result?;
         let after = instr.sample();
         let snapshot = after.window_since(before);
+        let report = instrs.finish();
         gate.on_run(run, &result)
             .map_err(|reason| SweepError::Gate { run, reason })?;
-        samples.push(InstrSweepSample { wall, snapshot });
+        samples.push(InstrSweepSample {
+            wall,
+            snapshot,
+            report,
+        });
     }
     let summary = reduce_instrs(&plan.label, &samples);
     Ok(InstrSweepOutcome {
@@ -1864,12 +1946,13 @@ impl InstrSweepOutcome {
     }
 
     /// Renders the deterministic text face: the shape, the run count,
-    /// the median wall beside the median count — the §9.3 face a human
-    /// reads beside the stored JSON line. The walls render through the
-    /// time-report's own table (the crate's one copy of the wall text).
+    /// the median wall beside the median count, one row per phase — the
+    /// §9.3 face a human reads beside the stored JSON line. The walls
+    /// render through the time-report's own table (the crate's one copy
+    /// of the wall text).
     #[must_use]
     pub fn render(&self) -> String {
-        let mut s = String::with_capacity(96);
+        let mut s = String::with_capacity(96 + self.summary.phases.len() * 56);
         let _ = writeln!(
             s,
             "the instruction sweep: {} — {} runs",
@@ -1900,19 +1983,32 @@ impl InstrSweepOutcome {
             "  median ll misses     {}   (last-level)",
             self.summary.median_ll_misses
         );
+        for row in &self.summary.phases {
+            let _ = writeln!(
+                s,
+                "  {:<14} {:>10} instr {:>8} i1 {:>8} d1 {:>8} ll",
+                row.phase.as_str(),
+                row.median_instructions,
+                row.median_i1_misses,
+                row.median_d1_misses,
+                row.median_ll_misses,
+            );
+        }
         s
     }
 }
 
 /// Renders the instruction ledger's JSON line: fixed key order, one
 /// line, the report-JSON escape rules (the label rides
-/// [`crate::map::escape_json`]; the counts ride whole numbers).
+/// [`crate::map::escape_json`]; the counts ride whole numbers; the
+/// per-phase rows ride after the whole-window medians — empty when no
+/// run's seat attributed, the out-file face's honest shape).
 #[must_use]
 pub fn instr_ledger_json(label: &str, runs: usize, summary: &InstrSweepSummary) -> String {
-    let mut s = String::with_capacity(160);
+    let mut s = String::with_capacity(160 + summary.phases.len() * 96);
     let _ = write!(
         s,
-        "{{\"label\":{},\"runs\":{},\"median_wall_us\":{},\"median_instructions\":{},\"median_i1_misses\":{},\"median_d1_misses\":{},\"median_ll_misses\":{}}}",
+        "{{\"label\":{},\"runs\":{},\"median_wall_us\":{},\"median_instructions\":{},\"median_i1_misses\":{},\"median_d1_misses\":{},\"median_ll_misses\":{},\"phases\":[",
         crate::map::escape_json(label),
         runs,
         summary.median_wall_us,
@@ -1921,6 +2017,21 @@ pub fn instr_ledger_json(label: &str, runs: usize, summary: &InstrSweepSummary) 
         summary.median_d1_misses,
         summary.median_ll_misses,
     );
+    for (i, row) in summary.phases.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        let _ = write!(
+            s,
+            "{{\"phase\":\"{}\",\"median_instructions\":{},\"median_i1_misses\":{},\"median_d1_misses\":{},\"median_ll_misses\":{}}}",
+            row.phase.as_str(),
+            row.median_instructions,
+            row.median_i1_misses,
+            row.median_d1_misses,
+            row.median_ll_misses,
+        );
+    }
+    s.push_str("]}");
     s
 }
 
@@ -1980,8 +2091,10 @@ pub fn parse_instr_ledger(raw: &str) -> Result<InstrLedger, SweepError> {
 }
 
 impl SweepLedgerReader<'_> {
-    /// The instruction ledger object: the writer's four fields, any
-    /// order, each at most once, none missing.
+    /// The instruction ledger object: the writer's fields, any order,
+    /// each at most once, none missing (the per-phase rows array
+    /// included — the writer always writes it, empty when no run's seat
+    /// attributed).
     fn parse_instr_ledger(&mut self) -> Result<InstrLedger, SweepError> {
         self.expect(b'{')?;
         let mut label: Option<String> = None;
@@ -1991,6 +2104,7 @@ impl SweepLedgerReader<'_> {
         let mut i1: Option<u64> = None;
         let mut d1: Option<u64> = None;
         let mut ll: Option<u64> = None;
+        let mut phases: Option<Vec<InstrSweepPhaseRow>> = None;
         let mut first = true;
         while let Some(key) = self.next_key(first)? {
             first = false;
@@ -2024,6 +2138,9 @@ impl SweepLedgerReader<'_> {
                 "median_ll_misses" => {
                     Self::set(self.pos, &mut ll, "median_ll_misses", self.parse_u64()?)?;
                 }
+                "phases" => {
+                    Self::set(self.pos, &mut phases, "phases", self.parse_instr_phases()?)?;
+                }
                 other => {
                     return Err(SweepError::Ledger {
                         at: self.pos,
@@ -2045,8 +2162,97 @@ impl SweepLedgerReader<'_> {
                 median_i1_misses: Self::require(i1, "median_i1_misses")?,
                 median_d1_misses: Self::require(d1, "median_d1_misses")?,
                 median_ll_misses: Self::require(ll, "median_ll_misses")?,
+                phases: Self::require(phases, "phases")?,
             },
         })
+    }
+
+    /// The instruction phases array: one
+    /// `{"phase":…,"median_instructions":…,"median_i1_misses":…,
+    /// "median_d1_misses":…,"median_ll_misses":…}` row per reduced
+    /// phase, the M54 tokens.
+    fn parse_instr_phases(&mut self) -> Result<Vec<InstrSweepPhaseRow>, SweepError> {
+        self.expect(b'[')?;
+        let mut rows = Vec::new();
+        if self.peek()? == b']' {
+            self.pos += 1;
+            return Ok(rows);
+        }
+        loop {
+            self.expect(b'{')?;
+            let mut phase: Option<Phase> = None;
+            let mut instructions: Option<u64> = None;
+            let mut i1: Option<u64> = None;
+            let mut d1: Option<u64> = None;
+            let mut ll: Option<u64> = None;
+            let mut first = true;
+            while let Some(key) = self.next_key(first)? {
+                first = false;
+                match key.as_str() {
+                    "phase" => {
+                        let token = self.parse_string()?;
+                        match Phase::from_token(&token) {
+                            Some(p) => Self::set(self.pos, &mut phase, "phase", p)?,
+                            None => {
+                                return Err(SweepError::Ledger {
+                                    at: self.pos,
+                                    detail: format!(
+                                        "unknown phase token {token:?} — the M54 vocabulary names the phases"
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                    "median_instructions" => {
+                        Self::set(
+                            self.pos,
+                            &mut instructions,
+                            "median_instructions",
+                            self.parse_u64()?,
+                        )?;
+                    }
+                    "median_i1_misses" => {
+                        Self::set(self.pos, &mut i1, "median_i1_misses", self.parse_u64()?)?;
+                    }
+                    "median_d1_misses" => {
+                        Self::set(self.pos, &mut d1, "median_d1_misses", self.parse_u64()?)?;
+                    }
+                    "median_ll_misses" => {
+                        Self::set(self.pos, &mut ll, "median_ll_misses", self.parse_u64()?)?;
+                    }
+                    other => {
+                        return Err(SweepError::Ledger {
+                            at: self.pos,
+                            detail: format!(
+                                "unknown key {other:?} — a phase row's fields are the phase token and the four median counts"
+                            ),
+                        });
+                    }
+                }
+            }
+            rows.push(InstrSweepPhaseRow {
+                phase: Self::require(phase, "phase")?,
+                median_instructions: Self::require(instructions, "median_instructions")?,
+                median_i1_misses: Self::require(i1, "median_i1_misses")?,
+                median_d1_misses: Self::require(d1, "median_d1_misses")?,
+                median_ll_misses: Self::require(ll, "median_ll_misses")?,
+            });
+            match self.peek()? {
+                b',' => {
+                    self.pos += 1;
+                    if self.peek()? == b']' {
+                        return self.invalid("trailing comma in the phases array");
+                    }
+                }
+                b']' => {
+                    self.pos += 1;
+                    return Ok(rows);
+                }
+                other => {
+                    return self.invalid(format!("expected ',' or ']', found {:?}", other as char));
+                }
+            }
+        }
     }
 }
 
@@ -2064,10 +2270,36 @@ pub struct InstrBandDelta {
     pub permille: i64,
 }
 
+/// One phase's paired instruction move: the phase, either nightly's
+/// median instruction count (the side a nightly lacks rides `None`),
+/// and the signed permille move when both sides rode. The plan's
+/// regression rule prices the instruction count — "A PR that regresses
+/// any pass's instruction count by > 3% needs an explicit waiver" — so
+/// the phase rows carry the count family; the cache-miss families stay
+/// the whole-window bands' (the §9.3 bullet prices them on the corpus,
+/// not per pass).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstrSweepPhaseDelta {
+    /// The phase (the M54 vocabulary).
+    pub phase: Phase,
+    /// The previous nightly's median instruction count (`None` when
+    /// new).
+    pub previous_instructions: Option<u64>,
+    /// The current nightly's median instruction count (`None` when
+    /// gone).
+    pub current_instructions: Option<u64>,
+    /// The instruction count's signed move, in permille (`None` when
+    /// one side is absent).
+    pub instructions_permille: Option<i64>,
+}
+
 /// The stored instruction ledgers' comparison (§9.3: "vs baselines" and
 /// the bullet's own regression rule): one shape's own history, the
-/// median wall's move (the µs band) beside the instruction count's
-/// move (the count band) — the move in signed permille, integer math.
+/// median wall's move (the µs band) beside the instruction count's move
+/// (the count band) and one paired row per phase — the move in signed
+/// permille, integer math. The current ledger's phase order leads; a
+/// phase the previous nightly lacked rides `None` previous sides, a
+/// phase it lost trails the paired rows with `None` current sides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstrSweepDelta {
     /// The shape's name (the ledgers' shared label).
@@ -2076,7 +2308,8 @@ pub struct InstrSweepDelta {
     pub runs: (usize, usize),
     /// The median wall's move.
     pub median_wall: SweepBandDelta,
-    /// The instruction count's move (the waiver rule's face).
+    /// The instruction count's move (the waiver rule's whole-window
+    /// face).
     pub instructions: InstrBandDelta,
     /// The L1 instruction misses' move.
     pub i1_misses: InstrBandDelta,
@@ -2084,6 +2317,9 @@ pub struct InstrSweepDelta {
     pub d1_misses: InstrBandDelta,
     /// The last-level misses' move.
     pub ll_misses: InstrBandDelta,
+    /// One row per phase, the current order leading, the lost phases
+    /// trailing (the per-pass face the plan's "any pass's" rule prices).
+    pub phases: Vec<InstrSweepPhaseDelta>,
 }
 
 impl InstrSweepDelta {
@@ -2095,7 +2331,9 @@ impl InstrSweepDelta {
 
     /// Compares one shape's own instruction history: the previous
     /// nightly's stored ledger beside the current one's. The labels
-    /// must match (a cross-shape comparison refuses with both names).
+    /// must match (a cross-shape comparison refuses with both names);
+    /// the phases pair by token — the current order leads, the lost
+    /// phases trail.
     ///
     /// # Errors
     /// [`SweepError::LabelsDiffer`] when the two ledgers name different
@@ -2112,6 +2350,35 @@ impl InstrSweepDelta {
             current: current_count,
             permille: permille_move(previous_count, current_count),
         };
+        let prior = |phase: Phase| {
+            previous
+                .summary
+                .phases
+                .iter()
+                .find(|r| r.phase == phase)
+                .map(|r| r.median_instructions)
+        };
+        let mut phases = Vec::with_capacity(current.summary.phases.len());
+        for row in &current.summary.phases {
+            let prior_instructions = prior(row.phase);
+            let phase_move = prior_instructions.map(|p| permille_move(p, row.median_instructions));
+            phases.push(InstrSweepPhaseDelta {
+                phase: row.phase,
+                previous_instructions: prior_instructions,
+                current_instructions: Some(row.median_instructions),
+                instructions_permille: phase_move,
+            });
+        }
+        for row in &previous.summary.phases {
+            if !current.summary.phases.iter().any(|p| p.phase == row.phase) {
+                phases.push(InstrSweepPhaseDelta {
+                    phase: row.phase,
+                    previous_instructions: Some(row.median_instructions),
+                    current_instructions: None,
+                    instructions_permille: None,
+                });
+            }
+        }
         Ok(Self {
             label: current.label.clone(),
             runs: (previous.runs, current.runs),
@@ -2135,23 +2402,38 @@ impl InstrSweepDelta {
                 previous.summary.median_ll_misses,
                 current.summary.median_ll_misses,
             ),
+            phases,
         })
     }
 
     /// The plan's waiver rule: the instruction count's move crossed the
-    /// plan's 3 % line — the regression needs an explicit waiver. An
-    /// improvement (a negative move) never does.
+    /// plan's 3 % line — the regression needs an explicit waiver. The
+    /// rule prices ANY pass ("any pass's instruction count"), so a
+    /// per-phase breach names the waiver beside the whole-window one.
+    /// An improvement (a negative move) never does.
     #[must_use]
     pub fn needs_waiver(&self) -> bool {
         self.instructions.permille > Self::WAIVER_PERMILLE
+            || self.phases.iter().any(|p| {
+                p.instructions_permille
+                    .is_some_and(|m| m > Self::WAIVER_PERMILLE)
+            })
     }
 
     /// Renders the deterministic text face: the shape and the run pair,
-    /// the wall's move beside the count's move — and, when the plan's
-    /// threshold crossed, the waiver the rule asks for, named.
+    /// the wall's move beside the count's move, one row per phase —
+    /// and, when the plan's threshold crossed, the waiver the rule asks
+    /// for, named. A new phase renders its count alone; a lost phase
+    /// renders the previous count alone.
+    ///
+    /// # Panics
+    /// Never: a paired phase row carries both sides by construction
+    /// (the `expect` guards an invariant [`InstrSweepDelta::between`]
+    /// builds — the arm is unreachable, and the `None`-sided rows take
+    /// the other arms).
     #[must_use]
     pub fn render(&self) -> String {
-        let mut s = String::with_capacity(160);
+        let mut s = String::with_capacity(160 + self.phases.len() * 48);
         let _ = writeln!(
             s,
             "the instruction-sweep delta: {} ({} runs → {} runs)",
@@ -2184,12 +2466,33 @@ impl InstrSweepDelta {
             "  ll misses            {} → {}   ({:+}‰)",
             self.ll_misses.previous, self.ll_misses.current, self.ll_misses.permille,
         );
+        for row in &self.phases {
+            match (row.previous_instructions, row.current_instructions) {
+                (Some(p), Some(c)) => {
+                    let _ = writeln!(
+                        s,
+                        "  {:<14} {:>6} → {:>6} instr   ({:+}‰)",
+                        row.phase.as_str(),
+                        p,
+                        c,
+                        row.instructions_permille.expect("both sides rode"),
+                    );
+                }
+                (None, Some(c)) => {
+                    let _ = writeln!(s, "  {:<14} (new) → {:>6} instr", row.phase.as_str(), c);
+                }
+                (Some(p), None) => {
+                    let _ = writeln!(s, "  {:<14} {:>6} → (gone) instr", row.phase.as_str(), p);
+                }
+                (None, None) => {}
+            }
+        }
         if self.needs_waiver() {
             let _ = writeln!(
                 s,
-                "  waiver needed: the instruction count moved {:+}‰, past the plan's > 3 % \
-                 waiver line (§9.3)",
-                self.instructions.permille,
+                "  waiver needed: the instruction count moved past the plan's > 3 % waiver \
+                 line (§9.3 prices any pass's count — the whole-window band beside the \
+                 per-phase rows)",
             );
         }
         s
@@ -2197,7 +2500,8 @@ impl InstrSweepDelta {
 
     /// Renders the delta as the deterministic compact JSON line: fixed
     /// key order, one line, the report-JSON escape rules (the label
-    /// rides [`crate::map::escape_json`]).
+    /// rides [`crate::map::escape_json`]). A new or lost phase's absent
+    /// sides ride `null` — the chart reads the pairing.
     #[must_use]
     pub fn render_json(&self) -> String {
         let band = |b: &InstrBandDelta| {
@@ -2206,10 +2510,18 @@ impl InstrSweepDelta {
                 b.previous, b.current, b.permille
             )
         };
-        let mut s = String::with_capacity(288);
+        let side = |v: Option<u64>| match v {
+            Some(n) => n.to_string(),
+            None => "null".to_string(),
+        };
+        let perm = |v: Option<i64>| match v {
+            Some(p) => p.to_string(),
+            None => "null".to_string(),
+        };
+        let mut s = String::with_capacity(288 + self.phases.len() * 112);
         let _ = write!(
             s,
-            "{{\"label\":{},\"runs\":{{\"previous\":{},\"current\":{}}},\"median_wall\":{{\"previous_us\":{},\"current_us\":{},\"permille\":{}}},\"instructions\":{},\"i1_misses\":{},\"d1_misses\":{},\"ll_misses\":{}}}",
+            "{{\"label\":{},\"runs\":{{\"previous\":{},\"current\":{}}},\"median_wall\":{{\"previous_us\":{},\"current_us\":{},\"permille\":{}}},\"instructions\":{},\"i1_misses\":{},\"d1_misses\":{},\"ll_misses\":{},\"phases\":[",
             crate::map::escape_json(&self.label),
             self.runs.0,
             self.runs.1,
@@ -2221,6 +2533,20 @@ impl InstrSweepDelta {
             band(&self.d1_misses),
             band(&self.ll_misses),
         );
+        for (i, row) in self.phases.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            let _ = write!(
+                s,
+                "{{\"phase\":\"{}\",\"previous_instructions\":{},\"current_instructions\":{},\"instructions_permille\":{}}}",
+                row.phase.as_str(),
+                side(row.previous_instructions),
+                side(row.current_instructions),
+                perm(row.instructions_permille),
+            );
+        }
+        s.push_str("]}");
         s
     }
 }
