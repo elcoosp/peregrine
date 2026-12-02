@@ -33,7 +33,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
 
-use pgr_core::instr_count::parse_callgrind_totals;
+use pgr_core::instr_count::{InstrReport, parse_callgrind_totals};
 use pgr_core::link::link_cached;
 use pgr_core::sweep::{GatePair, SweepRunGate};
 use pgr_core::sweep::{InstrSweepSample, reduce_instrs, write_instr_ledger};
@@ -194,7 +194,17 @@ fn parent_mode(args: &[String]) -> Result<(), String> {
         })?;
         let snapshot = parse_callgrind_totals(&text).map_err(|e| e.to_string())?;
         std::fs::remove_file(&out_file).ok();
-        samples.push(InstrSweepSample { wall, snapshot });
+        // The out-file face is whole-window (the instrument writes the
+        // process's totals at exit): the per-pass rows ride empty here —
+        // the honest shape, never fabricated windows. An in-process seat
+        // (the client-request face a runner with callgrind's
+        // instrumentation in-process feeds) prices them through the
+        // library's `run_instr_sweep`.
+        samples.push(InstrSweepSample {
+            wall,
+            snapshot,
+            report: InstrReport::default(),
+        });
     }
     std::fs::remove_dir(&workspace).ok();
 
