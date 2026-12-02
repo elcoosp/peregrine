@@ -9,7 +9,7 @@
 //! unless asked for.
 //!
 //! The family shapes the *image contract* — the header words, the page
-//! congruence, the word family — the way the fixtures' [`CpuKind`]
+//! congruence, the word family — the way the fixtures' `CpuKind`
 //! (`pgr_fixtures`) already does for the read-side test images. The
 //! input surface stays arm64 this rung (slice 1's honesty: the link
 //! surface names the family, the input parse names no second one yet).
