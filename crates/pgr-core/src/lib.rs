@@ -88,6 +88,7 @@ pub mod trace;
 pub mod trie;
 pub mod umbrella;
 pub mod unwind;
+pub mod utilization;
 pub mod why_live;
 
 pub use alias::{Alias, AliasError, AliasTable};
@@ -157,6 +158,7 @@ pub use unwind::{
     MAX_COMMON_ENCODINGS, SynthesisError, UnwindEntry, UnwindInfo, UnwindShape, plan_shape,
     synthesize, synthesized_size, synthesized_size_shape,
 };
+pub use utilization::{LaneUtilization, UtilizationReport};
 pub use why_live::{LiveVerdict, LiveWhyStep, WhyLiveError, WhyLiveExplanation, explain_live};
 
 /// A fatal link error (M1 surface: inputs, symbols, layout, encoding).
