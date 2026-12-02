@@ -53,6 +53,7 @@ pub mod icf;
 pub mod ids;
 pub mod image_base;
 pub mod init_offsets;
+pub mod instr_count;
 pub mod interner;
 pub(crate) mod jsonstr;
 pub mod layout;
