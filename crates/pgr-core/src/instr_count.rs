@@ -37,19 +37,33 @@
 //!   summing to the process's whole count). The reader is rigid in the
 //!   ledger readers' convention: typed errors naming the byte and the
 //!   fix ([`CallgrindError`]), the round trip a gate pins.
+//! * **The per-pass attribution** ([`InstrCollector`],
+//!   [`InstrReport`]) — the named follow-up the instruction lane's own
+//!   ledger carried ("the per-pass attribution of the instruction
+//!   counts ... is the face that would sample the counts between
+//!   phases"): the collector subscribes to the M54 observation seam
+//!   ([`crate::link_observed`] / [`crate::link_from_objects_observed`] /
+//!   [`crate::link_reloc_observed`]) and samples the seat at every
+//!   phase completion; the saturating difference between consecutive
+//!   samples is that pass's window — one row per phase, link order,
+//!   all four families, beside the run's whole-window totals. The seat
+//!   stays the caller's: a seat that can attribute in-process (the
+//!   client-request face a runner with callgrind's instrumentation
+//!   in-process feeds, or any consumer's own hook) prices real rows;
+//!   a seat that cannot records measured zeros — never fabricated
+//!   counts (the allocation seam's own convention,
+//!   [`crate::alloc_count`]).
 //!
-//! The per-pass face is the M54 observation seam's — the instruction
-//! counts the plan prices "on a fixed corpus" are the run's whole
-//! window (the corpus build's own deterministic share rides it, a
-//! constant the runs' median cancels), and the per-pass attribution an
-//! in-process seat could give rides the client-request face a runner
-//! with callgrind's instrumentation in-process would feed. The lane
-//! around this seam ([`crate::sweep`]'s instruction lane) stores,
-//! compares and waives the counts.
+//! The lane around this seam ([`crate::sweep`]'s instruction lane)
+//! stores, compares and waives the counts; the per-pass windows ride
+//! the lane's runs beside the whole-window face.
 
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use thiserror::Error;
+
+use crate::observe::{LinkObserver, Phase, PhaseEvent};
 
 /// One cumulative sample: the seat's instruction-count total since the
 /// process started. The counter is monotonic by habit (a seat that
@@ -290,10 +304,7 @@ pub fn parse_callgrind_totals(text: &str) -> Result<InstrSnapshot, CallgrindErro
         let mut cursor = line.len() - body.len();
         let mut values: Vec<Option<u64>> = Vec::with_capacity(cols.len());
         for raw in body.split_whitespace() {
-            let token_at = line_start
-                + line[cursor..]
-                    .find(raw)
-                    .map_or(cursor, |rel| cursor + rel);
+            let token_at = line_start + line[cursor..].find(raw).map_or(cursor, |rel| cursor + rel);
             cursor = (token_at - line_start) + raw.len();
             values.push(Some(parse_cost(raw, token_at)?));
         }
@@ -325,4 +336,176 @@ pub fn parse_callgrind_totals(text: &str) -> Result<InstrSnapshot, CallgrindErro
         d1_misses,
         ll_misses,
     })
+}
+
+/// One pass's instruction window (the per-pass attribution the lane's
+/// ledger named): the phase and the counts the seat recorded between
+/// the previous phase's completion and this one's — the pass's workers
+/// included, the pipeline's phase barriers making the window the pass's
+/// body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstrRow {
+    /// The phase that completed (the M54 vocabulary — [`Phase::as_str`]
+    /// is the token).
+    pub phase: Phase,
+    /// The window's counts (saturating: never negative — the
+    /// instruction count beside the plan's cache-miss families).
+    pub snapshot: InstrSnapshot,
+}
+
+/// The per-pass instruction report: one row per phase completion, link
+/// order, beside the run's whole-window totals — the §9.3 face a build
+/// system renders, stores and diffs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InstrReport {
+    /// One row per phase event, in link order (the seam's own).
+    pub rows: Vec<InstrRow>,
+    /// The run's whole-window instruction count (the seat's own totals —
+    /// the collector's window opens at collection and closes at
+    /// `finish`).
+    pub total_instructions: u64,
+    /// The run's whole-window L1 instruction misses.
+    pub total_i1_misses: u64,
+    /// The run's whole-window L1 data misses.
+    pub total_d1_misses: u64,
+    /// The run's whole-window last-level misses.
+    pub total_ll_misses: u64,
+}
+
+impl InstrReport {
+    /// Renders the deterministic text table: the header, one row per
+    /// phase, the totals — a build system diffs two reports' shapes
+    /// line by line (the values are measurements; the rows and columns
+    /// are not).
+    #[must_use]
+    pub fn render(&self) -> String {
+        let mut s = String::with_capacity(32 + self.rows.len() * 64);
+        let _ = writeln!(s, "instruction report:");
+        for row in &self.rows {
+            let _ = writeln!(
+                s,
+                "  {:<14} {:>10} instr {:>8} i1 {:>8} d1 {:>8} ll",
+                row.phase.as_str(),
+                row.snapshot.instructions,
+                row.snapshot.i1_misses,
+                row.snapshot.d1_misses,
+                row.snapshot.ll_misses
+            );
+        }
+        let _ = writeln!(
+            s,
+            "  {:<14} {:>10} instr {:>8} i1 {:>8} d1 {:>8} ll",
+            "total",
+            self.total_instructions,
+            self.total_i1_misses,
+            self.total_d1_misses,
+            self.total_ll_misses
+        );
+        s
+    }
+
+    /// Renders the one-line JSON interchange: fixed key order (rows,
+    /// then the totals), whole numbers only — the M55/M58 convention
+    /// (the phase tokens are the vocabulary's own, the numbers carry
+    /// no units in the keys).
+    #[must_use]
+    pub fn render_json(&self) -> String {
+        let mut s = String::with_capacity(64 + self.rows.len() * 96);
+        s.push_str("{\"rows\":[");
+        for (i, row) in self.rows.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            let _ = write!(
+                s,
+                "{{\"phase\":\"{}\",\"instructions\":{},\"i1_misses\":{},\"d1_misses\":{},\"ll_misses\":{}}}",
+                row.phase.as_str(),
+                row.snapshot.instructions,
+                row.snapshot.i1_misses,
+                row.snapshot.d1_misses,
+                row.snapshot.ll_misses
+            );
+        }
+        let _ = write!(
+            s,
+            "],\"total_instructions\":{},\"total_i1_misses\":{},\"total_d1_misses\":{},\"total_ll_misses\":{}}}",
+            self.total_instructions,
+            self.total_i1_misses,
+            self.total_d1_misses,
+            self.total_ll_misses
+        );
+        s
+    }
+}
+
+/// The instruction-count collector: samples the seat at every phase
+/// completion and keeps the pass windows — the per-pass attribution the
+/// instruction lane's ledger named ("the face that would sample the
+/// counts between phases"). Feed it to
+/// [`crate::link_observed`] / [`crate::link_from_objects_observed`] /
+/// [`crate::link_reloc_observed`] beside the face collectors it rides
+/// with (an [`crate::observe::ObserverPair`] serves two faces on one
+/// event stream), then [`InstrCollector::finish`] into the report.
+///
+/// The collection is read-only: a counted link plans the identical
+/// layout (the parity gate is the M54 seam's own contract), and the
+/// counts are the seat's own — the collector samples, never re-derives.
+/// The seat stays the caller's: an in-process seat (the client-request
+/// face a runner with callgrind's instrumentation in-process feeds, or
+/// a consumer's own hook) prices real rows; a seat that cannot sample
+/// mid-run records measured zeros — never fabricated counts.
+pub struct InstrCollector<'a> {
+    /// The seat the windows subtract over.
+    source: &'a dyn InstrSource,
+    /// The sample the previous window closed on (the first is the
+    /// collection's own opening sample).
+    prev: InstrSnapshot,
+    /// The first sample — the whole-window total's base.
+    first: InstrSnapshot,
+    /// The windows so far, link order.
+    rows: Vec<InstrRow>,
+}
+
+impl<'a> InstrCollector<'a> {
+    /// Opens the collection on the seat's current sample — the window
+    /// the first phase's body fills opens here, at the subscription.
+    #[must_use]
+    pub fn new(source: &'a dyn InstrSource) -> Self {
+        let first = source.sample();
+        Self {
+            source,
+            prev: first,
+            first,
+            rows: Vec::new(),
+        }
+    }
+
+    /// Consumes the collection into the report: the rows stay in link
+    /// order (the seam's own), the totals are the seat's whole-window
+    /// difference (saturating — a seat that reset mid-run prices the
+    /// backwards move at zero, the honesty rule).
+    #[must_use]
+    pub fn finish(self) -> InstrReport {
+        let now = self.source.sample();
+        let total = now.window_since(self.first);
+        InstrReport {
+            rows: self.rows,
+            total_instructions: total.instructions,
+            total_i1_misses: total.i1_misses,
+            total_d1_misses: total.d1_misses,
+            total_ll_misses: total.ll_misses,
+        }
+    }
+}
+
+impl LinkObserver for InstrCollector<'_> {
+    fn on_phase(&mut self, event: PhaseEvent) {
+        let now = self.source.sample();
+        let window = now.window_since(self.prev);
+        self.rows.push(InstrRow {
+            phase: event.phase,
+            snapshot: window,
+        });
+        self.prev = now;
+    }
 }
