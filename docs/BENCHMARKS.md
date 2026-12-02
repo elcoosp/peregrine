@@ -925,15 +925,16 @@ The "30 CPU-days clean" gate formally closes on the rig.
 generator behind an `xtask` landed with the shape-sweep rungs, and the §9.3 budget gate, the
 sweep's verify gate, the §9.3 determinism gate and the §2.2 peak-RSS budget row landed with
 them; the per-PR job's **allocation half** — the `pgr_core::alloc_count` seat, the gated alloc
-sweep lane, its stored ledger and delta, the `xtask-alloc` CI face — landed with them; and the
+sweep lane, its stored ledger and delta, the `xtask-alloc` CI face — landed with them; the
 per-PR job's **instruction half** — the `pgr_core::instr_count` seat and callgrind out-file
 face, the gated instruction sweep lane, its stored ledger, delta and the plan's > 3 % waiver
 rule, the `xtask-instr` CI face — landed with them (§9.3's first bullet names valgrind-class
 tooling for the per-PR face precisely because instruction counts need no performance monitors;
-the perf-stat faces stay the rig job's); the rows below are what still stands): the per-pass
-attribution of the instruction counts (an in-process seat — callgrind's client requests — is
-the face that would sample the counts between phases; the lane's runs carry the whole-window
-shape §9.3's own wording names, "on a fixed corpus") · D7 canonical import order remains
+the perf-stat faces stay the rig job's); and the instruction lane's **per-pass windows** —
+the per-pass attribution face the row below named (the `InstrCollector` the allocation seam's
+own shape over the M54 observation seam, the runs' windows riding the whole-window face, the
+ledger's `phases` array, the delta pricing any pass's count the waiver rule words it) —
+landed with them; the rows below are what still stands): D7 canonical import order remains
 optional (M4 shipped without needing it; M8's insertion-stable ordinals cover the incremental
 requirement) · rig-bound: S1 writer matrix, S4 P-core sizing, PGO, the G1 gate, the budget
 gate's `enforce` face, the perf-stat calibrated instruction/cache-miss faces.
