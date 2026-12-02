@@ -1,17 +1,14 @@
 //! The ObjC-stubs consumer example (M130 design record): the
-//! `_objc_msgSend$<sel>` callsite shape the M130 `__objc_stubs` synthesis
-//! will resolve. M130 is forthcoming — at this `base_commit` the synthesis
-//! lane is not yet wired (the `__objc_stubs`/`__objc_methname` section
-//! constants, the selector-classifying resolve arm, and the stub synthesis
-//! pass all land in the M130 follow-up), so the callsite binds via the
-//! pre-M130 dyld GOT path: `-undefined dynamic_lookup` defers the selector
-//! pseudo-symbol to dyld, and the existing M2 `__stubs`/`__got` machinery
-//! emits the bind. M130 will instead synthesize an `__objc_stubs` entry
-//! that loads the selector string from `__objc_methname` and tail-calls
-//! `_objc_msgSend` (the `ld64` contract the roadmap's M6 row and TDD R3
-//! name). The walk: the callsite-bearing object, the dynamic-lookup link,
-//! the strict verifier gating the image, and the design note on the
-//! forthcoming synthesis. Run:
+//! `_objc_msgSend$<sel>` callsite shape, walked through its **pass-through
+//! face** — `-undefined dynamic_lookup` defers the selector pseudo-symbol
+//! to dyld, and the M2 `__stubs`/`__got` machinery emits the bind. The
+//! M130 synthesis lane itself is shipped (the `m130_objc_stubs` gate
+//! matrix owns it: the `__objc_stubs`/`__objc_methname` sections, the
+//! selector-classifying resolve arm, the stub synthesis pass, the M132
+//! `Code::ObjcStubs` read-side backstop, the `objc_stubs` bench); this
+//! example stays as the design record's walkthrough of the face the
+//! synthesis superseded — the shape a `-dynamic_lookup` link still
+//! produces. Run:
 //! `cargo run -p pgr-driver --example objc_stubs_link`
 
 use pgr_driver::opts;
@@ -56,8 +53,8 @@ fn main() {
     std::fs::write(&obj, msgsend_object()).expect("the object writes");
     let out_path = dir.join("msg");
     // `-undefined dynamic_lookup` defers the selector pseudo-symbol to
-    // dyld — the pre-M130 pass-through (M130's __objc_stubs synthesis is
-    // forthcoming; today the callsite rides the M2 __stubs/__got bind).
+    // dyld — the pass-through face the example walks (the shipped M130
+    // synthesis lane answers the same callsite without the flag).
     let argv: Vec<std::ffi::OsString> = vec![
         std::ffi::OsString::from("-o"),
         out_path.as_os_str().to_os_string(),
@@ -69,8 +66,9 @@ fn main() {
     pgr_driver::run(&o).expect("the link runs");
     let image = std::fs::read(&out_path).expect("the image reads");
 
-    // The image verifies strict — the callsite binds via the pre-M130
-    // dyld GOT path (no __objc_stubs synthesized at this base_commit).
+    // The image verifies strict — the callsite binds via the dyld GOT
+    // path (no __objc_stubs synthesized under the flag: the pass-through
+    // face this example walks).
     let opts = VerifyOptions {
         strict_warnings: true,
         skip_hash_recompute: false,
@@ -82,10 +80,11 @@ fn main() {
         report.issues
     );
     println!(
-        "the _objc_msgSend$foo callsite bound via the pre-M130 dyld GOT path (dynamic_lookup)"
+        "the _objc_msgSend$foo callsite bound via the dyld GOT path (dynamic_lookup — \
+         the pass-through face; the shipped M130 synthesis answers it without the flag)"
     );
     println!(
-        "M130 will synthesize __objc_stubs resolving the callsite to a selector-loading stub \
+        "the M130 __objc_stubs synthesis resolves the callsite to a selector-loading stub \
          (the ld64 contract the roadmap's M6 row and TDD R3 name)"
     );
 
