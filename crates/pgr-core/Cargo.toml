@@ -813,3 +813,11 @@ harness = false
 [[bench]]
 name = "instr_count"
 harness = false
+
+# D6 (perf doc §3 D6): the deferred-input-mapping bench — the Pass-1
+# front half over an on-disk corpus, the bytes mapped eagerly beside the
+# bytes the per-file tasks read. The reads ride the pool with the parse;
+# the parity and error faces are the `d6_deferred_inputs` gate matrix's.
+[[bench]]
+name = "deferred"
+harness = false
