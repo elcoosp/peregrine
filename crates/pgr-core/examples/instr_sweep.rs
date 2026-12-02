@@ -2,10 +2,11 @@
 //! job's storage, comparison and waiver faces over one generated
 //! corpus — the gated sweep recorded into the strict instruction
 //! ledger (`instr_ledger_json`, `write_instr_ledger`,
-//! `parse_instr_ledger`), the round-trip walk the reader's own gate
+//! `parse_instr_ledger`, the per-pass rows riding the line beside the
+//! whole-window medians), the round-trip walk the reader's own gate
 //! pins, and the nightly's "vs baselines" half (`InstrSweepDelta`,
-//! the plan's > 3 % waiver rule included) rendered between two
-//! recorded lanes.
+//! the plan's > 3 % waiver rule included — any pass's count priced)
+//! rendered between two recorded lanes.
 //!
 //! A build system drives this seam when it wants the §9.3 instruction
 //! counts *stored and compared* — the per-PR job's binary (the
@@ -17,7 +18,7 @@
 
 use std::time::Duration;
 
-use pgr_core::instr_count::{InstrSnapshot, InstrSource, SharedInstrCounters};
+use pgr_core::instr_count::{InstrReport, InstrSnapshot, InstrSource, SharedInstrCounters};
 use pgr_core::layout::LinkConfig;
 use pgr_core::link::Parallelism;
 use pgr_core::sweep::{
@@ -101,6 +102,11 @@ fn main() {
                     instructions: 40_000_000,
                     ..InstrSnapshot::default()
                 },
+                // The out-file seat carries no per-phase windows — the
+                // rows ride empty, the ledger's honest shape under the
+                // instrumented-run face (an in-process seat prices
+                // them; the waiver rule prices the rows either way).
+                report: InstrReport::default(),
             }],
         ),
     };
