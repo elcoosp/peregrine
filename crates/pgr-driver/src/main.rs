@@ -90,7 +90,12 @@ fn main() -> ExitCode {
                     }
                 }
             }
-            ExitCode::SUCCESS
+            // D11 (perf doc §3 D11): the run's products are durable — the
+            // image renamed into place, the sidecars and the faces
+            // written, the summary line above the run's last word. Free
+            // at exit: the arenas never drop (the failure lanes keep the
+            // normal return — their diagnostics are the whole point).
+            pgr_driver::exit_fast::finish(0)
         }
         Err(pgr_driver::DriverError::Opts(e)) => {
             // The refusal renders with its miette help text (the fix, not
