@@ -113,9 +113,11 @@ pub use layout::{
     ResolvedFile, SegmentPlan, UuidSource,
 };
 pub use link::{
-    LinkArchive, LinkArchiveMember, LinkInput, LinkResult, Parallelism, RelocLink,
-    check_load_symbols, link, link_cached, link_from_objects, link_from_objects_observed,
-    link_observed, link_reloc, link_reloc_observed, link_with, split_symbols_for,
+    DeferredInput, LinkArchive, LinkArchiveMember, LinkInput, LinkResult, LinkSlot, Parallelism,
+    RelocLink, check_load_symbols, link, link_cached, link_from_objects,
+    link_from_objects_observed, link_observed, link_reloc, link_reloc_observed, link_reloc_slots,
+    link_reloc_slots_observed, link_slots, link_slots_cached, link_slots_observed, link_with,
+    split_symbols_for,
 };
 pub use make_undefined::{MakeUndefined, MakeUndefinedError, MakeUndefinedName};
 pub use map::MapJsonError;
@@ -194,6 +196,19 @@ pub enum LinkError {
     #[error("internal: {message}")]
     Internal {
         /// What invariant failed.
+        message: String,
+    },
+    /// A deferred input's window read failed (perf doc §3 D6: the Pass-1
+    /// per-file task performs the open+read — the file vanished, shrank
+    /// or became unreadable between Pass 0's stat/probe and the task's
+    /// read). The message is the OS error's own render, so the text (and
+    /// the driver's `Io` face it maps onto) reads exactly like the
+    /// Pass-0 read failure the eager lane produced.
+    #[error("reading {path}: {message}")]
+    DeferredRead {
+        /// The failing path.
+        path: String,
+        /// The OS error's render.
         message: String,
     },
 }
