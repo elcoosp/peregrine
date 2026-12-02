@@ -21,6 +21,11 @@ tracing-subscriber = { workspace = true }
 # miette convention the audit/object refusals render with (M10 rung 2
 # wires the `-platform_version` surface through it).
 miette = { workspace = true }
+# The §10.4 allocator seat (the M4 scope row's allocator edge): the
+# global allocator the `pgr` binary — and the driver's own tests, benches
+# and examples — run on. The seat module (`src/alloc.rs`) carries the
+# decisions; the plan citations ride the workspace dependency edge.
+mimalloc = { workspace = true }
 
 [dev-dependencies]
 pgr-fixtures = { workspace = true }
@@ -33,6 +38,17 @@ path = "src/main.rs"
 
 [lints]
 workspace = true
+
+# The §10.4 allocator-seat bench: the end-to-end link's walls under the
+# shipped allocator over the many-tiny corpus, beside the pre-seat
+# `link` rows (docs/BENCHMARKS.md's recorded baseline) — the seat's own
+# price on the wall lane's shape. Registered explicitly — the M34/M61
+# pathology (auto-discovery compiles the bench under the libtest harness,
+# whose generated main shadows the criterion one), healed here like the
+# entries before it.
+[[bench]]
+name = "allocator"
+harness = false
 
 [[bench]]
 name = "link"
