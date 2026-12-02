@@ -200,7 +200,7 @@ pub enum Check {
     /// The exit-time terminator-surface contract (M132): the
     /// `S_MOD_TERM_FUNC_POINTERS` section dyld's exit walk consumes
     /// (`MachOAnalyzer::forEachTerminator`, the mirror of the initializer
-    /// walk the [`InitOffsets`] family gates) rides a whole 8-byte pointer
+    /// walk the `InitOffsets` family gates (`pgr_core`)) rides a whole 8-byte pointer
     /// stride — the walk reads whole slots, and the slots are fixup words
     /// (chained rebase encodings under `LC_DYLD_CHAINED_FIXUPS`,
     /// opcode-driven rebases under the legacy streams), so the raw bytes
