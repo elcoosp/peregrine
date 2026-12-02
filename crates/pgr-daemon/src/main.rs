@@ -6,6 +6,14 @@
 //! links one-shot, and the daemon's own idles-out policy keeps stray
 //! processes from living forever.
 
+// The §10.4 allocator seat rides the `pgrd` binary's own module tree
+// (`src/alloc.rs`, TDD §10.4 — the M4 scope row's allocator edge): the
+// daemon's library stays seat-free, because the driver links that library
+// and a binary's dependency graph may name the global allocator exactly
+// once — the one-shot `pgr`'s seat lives in the driver library, the
+// resident `pgrd`'s lives here.
+mod alloc;
+
 use std::process::ExitCode;
 use std::time::Duration;
 
