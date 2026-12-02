@@ -474,7 +474,7 @@ impl SweepOutcome {
 
 /// Renders the ledger's JSON line: fixed key order, one line, the
 /// report-JSON escape rules (the label rides
-/// [`crate::map::escape_json`]; the walls ride whole microseconds).
+/// `crate::map::escape_json`]; the walls ride whole microseconds).
 #[must_use]
 pub fn ledger_json(label: &str, runs: usize, summary: &SweepSummary) -> String {
     let mut s = String::with_capacity(128 + summary.phases.len() * 40);
@@ -1017,7 +1017,7 @@ impl SweepDelta {
 
     /// Renders the delta as the deterministic compact JSON line: fixed
     /// key order, one line, the report-JSON escape rules (the label
-    /// rides [`crate::map::escape_json`]). A new or lost phase's
+    /// rides `crate::map::escape_json`). A new or lost phase's
     /// absent side rides `null` — the chart reads the pairing.
     #[must_use]
     pub fn render_json(&self) -> String {
@@ -1279,7 +1279,7 @@ impl AllocSweepOutcome {
 
 /// Renders the allocation ledger's JSON line: fixed key order, one
 /// line, the report-JSON escape rules (the label rides
-/// [`crate::map::escape_json`]; the counts ride whole numbers).
+// [`crate::map::escape_json`]; the counts ride whole numbers).
 #[must_use]
 pub fn alloc_ledger_json(label: &str, runs: usize, summary: &AllocSweepSummary) -> String {
     let mut s = String::with_capacity(96 + summary.phases.len() * 56);
@@ -1648,7 +1648,7 @@ impl AllocSweepDelta {
 
     /// Renders the delta as the deterministic compact JSON line: fixed
     /// key order, one line, the report-JSON escape rules (the label
-    /// rides [`crate::map::escape_json`]). A new or lost phase's absent
+    /// rides `crate::map::escape_json`). A new or lost phase's absent
     /// sides ride `null` — the chart reads the pairing.
     #[must_use]
     pub fn render_json(&self) -> String {
@@ -2000,7 +2000,7 @@ impl InstrSweepOutcome {
 
 /// Renders the instruction ledger's JSON line: fixed key order, one
 /// line, the report-JSON escape rules (the label rides
-/// [`crate::map::escape_json`]; the counts ride whole numbers; the
+/// `crate::map::escape_json`; the counts ride whole numbers; the
 /// per-phase rows ride after the whole-window medians — empty when no
 /// run's seat attributed, the out-file face's honest shape).
 #[must_use]
@@ -2500,7 +2500,7 @@ impl InstrSweepDelta {
 
     /// Renders the delta as the deterministic compact JSON line: fixed
     /// key order, one line, the report-JSON escape rules (the label
-    /// rides [`crate::map::escape_json`]). A new or lost phase's absent
+    /// rides `crate::map::escape_json`). A new or lost phase's absent
     /// sides ride `null` — the chart reads the pairing.
     #[must_use]
     pub fn render_json(&self) -> String {
