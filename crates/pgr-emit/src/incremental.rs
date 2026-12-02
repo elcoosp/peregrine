@@ -137,7 +137,8 @@ pub(crate) const MAGIC: &[u8; 8] = b"PGRINC1\0";
 /// config whose source flipped (content ↔ random ↔ none) is the full
 /// link's job, never an in-place identity renegotiation; v1–v8 records
 /// decode to the content source and re-record. **v10** adds the
-/// `LC_DYSYMTAB` module-table offset ([`LinkeditPlan::modtab_off`],
+/// `LC_DYSYMTAB` module-table offset
+/// ([`pgr_core::layout::LinkeditPlan::modtab_off`],
 /// M119): a `-single_module` dylib's module table rides the same
 /// `__LINKEDIT` plan the other chunks ride — a config whose module
 /// policy flipped (multi ↔ single) is the full link's job, never an
