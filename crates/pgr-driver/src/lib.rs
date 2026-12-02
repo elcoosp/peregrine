@@ -20,6 +20,7 @@
 //! verdict and the wire transport, so a consumer can see which path served
 //! the image.
 
+pub mod alloc;
 pub mod opts;
 pub mod synth;
 
