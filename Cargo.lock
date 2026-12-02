@@ -596,6 +596,7 @@ dependencies = [
  "pgr-fixtures",
  "pgr-format",
  "pgr-verify",
+ "rayon",
  "thiserror",
  "tracing",
  "tracing-subscriber",
