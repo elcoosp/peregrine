@@ -286,6 +286,19 @@ regime. The win is the output _class_: the next link consumes it, skipping Pass 
 packer, the signature and the image write. Two-step self-consumption is byte-identical across
 double runs.
 
+### The allocator seat (§10.4)
+
+The `allocator` bench (`cargo bench -p pgr-driver --bench allocator`): the end-to-end link's
+walls under the shipped allocator — the §10.4 seat (`pgr_driver::alloc` / the `pgrd` binary's
+own module), the M4 scope row's allocator edge landing as the drift repair — over the `link`
+bench's own corpus shapes, so the rows pair with the recorded pre-seat pipeline baselines.
+`allocator/small_4_objects` **2.63 ms** (44.7 MiB/s) and `allocator/large_32_objects`
+**179.4 ms** (37.1 MiB/s) — beside the recorded `link/small_4_objects` 2.42 ms and
+`link/large_32_objects` 175.6 ms rows, the delta inside the dev-sandbox noise band (the
+quick-mode medians over 2 cores; the hardware gates own the comparable numbers). The bytes
+are the wall's, not the seat's: the byte-identity gates (`m4_allocator` and every
+pre-existing determinism gate, now running under the allocator) own the output bytes.
+
 ## Size & ecosystem (M5–M6)
 
 ### Archive parse (`parse_archive`)
