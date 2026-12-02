@@ -947,8 +947,11 @@ the perf-stat faces stay the rig job's); and the instruction lane's **per-pass w
 the per-pass attribution face the row below named (the `InstrCollector` the allocation seam's
 own shape over the M54 observation seam, the runs' windows riding the whole-window face, the
 ledger's `phases` array, the delta pricing any pass's count the waiver rule words it) —
-landed with them; the rows below are what still stands): D7 canonical import order remains
-optional (M4 shipped without needing it; M8's insertion-stable ordinals cover the incremental
+landed with them; the rows below are what still stands; the D6 input-mapping seam (the
+deferred `link_slots` windows, the `deferred` bench below) landed with the shape-sweep
+rungs' repair round, and the D11 free-at-exit seam (the `exit_fast` bench below) landed
+beside it): D7 closed — the S6 decision kept first-use order for golden compatibility
+(`crates/pgr-core/src/fixups.rs`, the M9 insertion-stable table carrying the incremental
 requirement) · rig-bound: S1 writer matrix, S4 P-core sizing, PGO, the G1 gate, the budget
 gate's `enforce` face, the perf-stat calibrated instruction/cache-miss faces.
 
@@ -1289,3 +1292,28 @@ lane's deliverable). The CI face rides the same lane one instrument deeper: the 
 under callgrind, one instrumented process per run, the out-file parsed into the samples —
 the instrumented walls the lane's own (the wall lane's baselines never ride them). Recorded
 on the dev sandbox (2-core KVM rig); the hardware gates own the comparable numbers.
+
+## The deferred-input faces (D6)
+
+The `deferred` bench (`cargo bench -p pgr-core --bench deferred`): the Pass-1 front half
+over an on-disk 64-object corpus (16 KiB `__text` each), the bytes **mapped** (Pass 0's
+serial reads, then the link) beside the bytes **deferred** (Pass 0 records the window; the
+per-file tasks read in parallel with the parse). Recorded on the dev sandbox, 10 samples:
+`link_64_objects/mapped` **1.33 ms**, `link_64_objects/deferred` **1.27 ms** — the reads
+ride the pool with the parse and the deferred face skips the per-input clone the mapped
+face pays; the win is syscall-bound at 16 KiB files and grows with the window size and the
+corpus scale (the hardware gates own the comparable numbers). The parity and error faces
+are the `d6_deferred_inputs` (core) and `d6_deferred_mapping` (driver) gate matrices; the
+`deferred_inputs_link` example walks the seam.
+
+## The exit tail faces (D11)
+
+The `exit_fast` bench (`cargo bench -p pgr-driver --bench exit_fast`): the tail's own
+price over the same parsed corpus — `tail/teardown_drop` (the arenas drop, the pre-D11
+ending) beside `tail/exit_free` (the arena forgotten, the D11 ending: the process takes
+the pages). Recorded on the dev sandbox, 10 samples, a deliberately small corpus (the
+forgotten arenas accumulate across the measured iterations): `teardown_drop` **168 µs**,
+`exit_free` **127 µs** — the delta (~41 µs on this corpus) is the teardown the seam
+removes from every successful run, growing with the arena (the D11 premise; the hardware
+gates own the comparable numbers). The success/failure tail contract is the
+`d11_exit_fast` gate matrix; the `exit_fast_link` example walks the tail.
