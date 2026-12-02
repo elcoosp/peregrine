@@ -21,6 +21,7 @@
 //! the image.
 
 pub mod alloc;
+pub mod exit_fast;
 pub mod opts;
 pub mod synth;
 
@@ -876,6 +877,126 @@ pub fn resolve_lib(
     Ok(None)
 }
 
+/// The candidate-grid size under which the search-path probes stay
+/// serial (a stat below the pool's deploy cost — the D6 parallel face
+/// earns its keep on real `-L` lists).
+const PARALLEL_PROBE_MIN: usize = 24;
+
+/// The D6 probe face's stat cache: one memo per link (per
+/// [`prepare_link`] call), keyed by the probed path — a candidate path
+/// probed twice stats once. The memo answers the stat, never the row:
+/// the M60 record still carries one row per probe attempt.
+#[derive(Default)]
+struct ProbeCache(std::sync::Mutex<std::collections::HashMap<String, bool>>);
+
+impl ProbeCache {
+    /// The memoized `is_file` (the search walk's only stat).
+    fn is_file(&self, path: &Path) -> bool {
+        let key = path.display().to_string();
+        let mut memo = self.0.lock().expect("the probe memo locks");
+        if let Some(hit) = memo.get(&key) {
+            return *hit;
+        }
+        let hit = path.is_file();
+        memo.insert(key, hit);
+        hit
+    }
+}
+
+/// [`resolve_lib`] with the D6 probe face: the candidate grid — rounds ×
+/// dirs × forms in the canonical probe order — stats in one parallel
+/// pass on the shared pool (above the grid threshold — see the
+/// `PARALLEL_PROBE_MIN` constant),
+/// and the canonical walk applies the results in probe order, so the
+/// pick and the M60 rows stay exactly the serial walk's.
+///
+/// # Errors
+/// [`DriverError::Io`] when the hit exists but cannot be read.
+fn resolve_lib_with(
+    name: &str,
+    lib_dirs: &[String],
+    order: opts::SearchOrder,
+    not_found: &mut Vec<String>,
+    probe: Option<&ProbeCache>,
+) -> Result<Option<(String, Vec<u8>)>, DriverError> {
+    let candidates = [
+        "lib".to_owned() + name + ".tbd",
+        name.to_owned() + ".tbd",
+        "lib".to_owned() + name + ".dylib",
+        name.to_owned() + ".dylib",
+        "lib".to_owned() + name + ".a",
+        name.to_owned() + ".a",
+    ];
+    // M135: the two walks (see [`resolve_lib`] — the split is the
+    // restore's own shape).
+    let rounds: [&[String]; 2] = match order {
+        opts::SearchOrder::PathsFirst => [&candidates, &[]],
+        opts::SearchOrder::DylibsFirst => [&candidates[..4], &candidates[4..]],
+    };
+    let mut grid: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for round in rounds {
+        for dir in lib_dirs {
+            for cand in round {
+                grid.push((cand.clone(), Path::new(dir).join(cand)));
+            }
+        }
+    }
+    let stats = |p: &Path| match probe {
+        Some(cache) => cache.is_file(p),
+        None => p.is_file(),
+    };
+    let exists: Vec<bool> = if grid.len() >= PARALLEL_PROBE_MIN {
+        pgr_core::pool::compute_pool().install(|| {
+            use rayon::prelude::*;
+            grid.par_iter().map(|(_, p)| stats(p)).collect()
+        })
+    } else {
+        grid.iter().map(|(_, p)| stats(p)).collect()
+    };
+    // The canonical walk: the pick is the first hit in probe order; the
+    // misses ride the record in the same order (the rows are the
+    // search's own story, one per attempt).
+    for (i, (_, p)) in grid.iter().enumerate() {
+        if exists[i] {
+            let bytes = std::fs::read(p).map_err(|source| DriverError::Io {
+                path: p.display().to_string(),
+                source,
+            })?;
+            return Ok(Some((p.display().to_string(), bytes)));
+        }
+        not_found.push(p.display().to_string());
+    }
+    Ok(None)
+}
+
+/// The D6 probe's window: the first bytes of an input, read to dispatch
+/// its kind (the magic words, the `.tbd` marker, the fat table — 4 KiB
+/// covers every real slice table; the full read stays the task's).
+const PROBE_BYTES: u64 = 4096;
+
+/// Reads up to `len` bytes at `offset` (the D6 prefix probe; the same
+/// `Io` face the full read produced).
+fn read_at(path: &str, offset: u64, len: u64) -> Result<Vec<u8>, DriverError> {
+    use std::io::{Read, Seek, SeekFrom};
+    let fail = |source: std::io::Error| DriverError::Io {
+        path: path.to_string(),
+        source,
+    };
+    let mut file = std::fs::File::open(path).map_err(fail)?;
+    file.seek(SeekFrom::Start(offset)).map_err(fail)?;
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(len)
+        .read_to_end(&mut bytes)
+        .map_err(fail)?;
+    Ok(bytes)
+}
+
+/// The thin probe: up to [`PROBE_BYTES`] at offset 0.
+fn read_prefix(path: &str, size: u64) -> Result<Vec<u8>, DriverError> {
+    read_at(path, 0, PROBE_BYTES.min(size))
+}
+
 /// Resolves `-framework <name>` against the given search dirs (already
 /// ld64-effective: `-syslibroot`-reshaped, defaults included — see
 /// [`opts::effective_framework_dirs`]): `<dir>/<Name>.framework/<Name>`
@@ -1430,6 +1551,7 @@ fn link_to_image_recorded(
         || opts.trace_path.is_some()
         || opts.config.print_statistics
         || opts.config.trace_refs;
+    let slots = prepared.slots();
     let result = if timing {
         let mut slot = FaceSlot::new(
             (opts.time || opts.time_json).then_some(&mut times),
@@ -1445,22 +1567,24 @@ fn link_to_image_recorded(
         if let Some(note) = seed {
             slot.on_note(note.clone());
         }
-        pgr_core::link_observed(
-            &prepared.inputs,
+        pgr_core::link_slots_observed(
+            &slots,
             &prepared.archives,
             &prepared.config,
             pgr_core::Parallelism::Auto,
             cache.as_ref(),
             &mut slot,
-        )?
+        )
+        .map_err(map_link_err)?
     } else {
-        pgr_core::link_cached(
-            &prepared.inputs,
+        pgr_core::link_slots_cached(
+            &slots,
             &prepared.archives,
             &prepared.config,
             pgr_core::Parallelism::Auto,
             cache.as_ref(),
-        )?
+        )
+        .map_err(map_link_err)?
     };
     check_force_load(&result, &prepared.force_load)?;
     // M134: the loaded-object inventory — ld64's `-whatsloaded` ("Print
@@ -1697,6 +1821,14 @@ pub fn link_reference_image(opts: &opts::Options) -> Result<ImageAndPlan, Driver
 pub struct PreparedLink {
     /// Direct object inputs, in command order (bytes included).
     pub inputs: Vec<LinkInput>,
+    /// The D6 deferred windows (perf doc §3 D6): the object inputs whose
+    /// bytes Pass 0 only stat'ed — the Pass-1 per-file task reads them.
+    /// Empty on every lane that transports bytes eagerly (the resident
+    /// wire, the in-memory library callers).
+    pub deferred: Vec<pgr_core::DeferredInput>,
+    /// The object-subsequence positions the deferred windows occupy —
+    /// the command-line order the slot list replays.
+    pub deferred_at: std::collections::BTreeSet<usize>,
     /// Static archives, in command order (members lazy).
     pub archives: Vec<LinkArchive>,
     /// The link configuration handed to Pass 3.
@@ -1712,17 +1844,56 @@ pub struct PreparedLink {
     pub deps: pgr_core::dep_info::DependencyRecord,
 }
 
+impl PreparedLink {
+    /// The Pass-1 slot list (D6): mapped inputs beside deferred windows
+    /// in command-line order — the object subsequence the `deferred_at`
+    /// positions record, every other slot the mapped face kept.
+    #[must_use]
+    pub fn slots(&self) -> Vec<pgr_core::LinkSlot<'_>> {
+        let mut slots = Vec::with_capacity(self.inputs.len() + self.deferred.len());
+        let mut mapped = 0usize;
+        let mut window = 0usize;
+        for i in 0..self.inputs.len() + self.deferred.len() {
+            if self.deferred_at.contains(&i) {
+                slots.push(pgr_core::LinkSlot::Deferred(&self.deferred[window]));
+                window += 1;
+            } else {
+                slots.push(pgr_core::LinkSlot::Mapped(&self.inputs[mapped]));
+                mapped += 1;
+            }
+        }
+        slots
+    }
+}
+
+/// The D6 deferred-read face: a window that vanished between Pass 0's
+/// stat and the per-file task's read renders exactly like the eager
+/// lane's Pass-0 read failure (`reading <path>: …`, exit 1) — the same
+/// `Io` face the driver has always shown, whatever lane performed the
+/// read.
+fn map_link_err(e: pgr_core::LinkError) -> DriverError {
+    match e {
+        pgr_core::LinkError::DeferredRead { path, message } => DriverError::Io {
+            path,
+            source: std::io::Error::other(message),
+        },
+        other => DriverError::Link(other),
+    }
+}
+
 /// Runs Passes 0–3 for the option inputs and returns the emit plan (the
 /// shared front half of [`link_to_image`] and [`link_reference_image`]).
 fn link_inputs_for_emit(opts: &opts::Options) -> Result<pgr_core::LinkResult, DriverError> {
     let (prepared, cache) = prepare_link(opts)?;
-    let result = pgr_core::link_cached(
-        &prepared.inputs,
+    let slots = prepared.slots();
+    let result = pgr_core::link_slots_cached(
+        &slots,
         &prepared.archives,
         &prepared.config,
         pgr_core::Parallelism::Auto,
         cache.as_ref(),
-    )?;
+    )
+    .map_err(map_link_err)?;
     check_force_load(&result, &prepared.force_load)?;
     Ok(result)
 }
@@ -1967,6 +2138,19 @@ fn prepare_link(opts: &opts::Options) -> Result<(PreparedLink, Option<PoiCache>)
     let mut inputs = Vec::with_capacity(opts.inputs.len());
     let mut archives: Vec<LinkArchive> = Vec::new();
     let mut dylibs: Vec<Dylib> = Vec::new();
+    // D6 (perf doc §3 D6): argv inputs keep Pass 0 serial only for the
+    // identity work — the stat, the prefix probe, the kind dispatch —
+    // and every plain object defers its full read into the Pass-1
+    // per-file task. The resident lane keeps the eager face: its wire
+    // request transports resolved bytes (the transport's shape never
+    // changes).
+    let defer_objects = !opts.resident;
+    let mut deferred: Vec<pgr_core::DeferredInput> = Vec::new();
+    let mut deferred_at: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    // D6: the `-l` search's stat probes ride one memo per link — a
+    // candidate path probed twice (a repeated `-l` name, a needed mark
+    // beside its plain load) stats once.
+    let probe_cache = ProbeCache::default();
 
     // M5 `-filelist`: expand newline-separated paths (each relative to the
     // optional base dir) ahead of the command-line inputs — the expansion
@@ -2002,6 +2186,9 @@ fn prepare_link(opts: &opts::Options) -> Result<(PreparedLink, Option<PoiCache>)
             &mut inputs,
             &mut archives,
             &mut dylibs,
+            &mut deferred,
+            &mut deferred_at,
+            defer_objects,
         )?;
     }
     for (i, path) in opts.inputs.iter().enumerate() {
@@ -2014,6 +2201,9 @@ fn prepare_link(opts: &opts::Options) -> Result<(PreparedLink, Option<PoiCache>)
             &mut inputs,
             &mut archives,
             &mut dylibs,
+            &mut deferred,
+            &mut deferred_at,
+            defer_objects,
         )?;
     }
     // `-l` library search: `.tbd` stubs (M2), Mach-O dylib binaries (M3),
@@ -2029,7 +2219,13 @@ fn prepare_link(opts: &opts::Options) -> Result<(PreparedLink, Option<PoiCache>)
         // `-search_dylibs_first` the pre-Xcode4 rounds) — the probe
         // order is the face's own story.
         let mut probes = Vec::new();
-        let found = resolve_lib(name, &lib_dirs, opts.search_order, &mut probes)?;
+        let found = resolve_lib_with(
+            name,
+            &lib_dirs,
+            opts.search_order,
+            &mut probes,
+            Some(&probe_cache),
+        )?;
         // The misses ride the record whether or not a later candidate
         // hit — ld64 records them at stat time, the search's own story.
         for probe in &probes {
@@ -2440,6 +2636,8 @@ fn prepare_link(opts: &opts::Options) -> Result<(PreparedLink, Option<PoiCache>)
     Ok((
         PreparedLink {
             inputs,
+            deferred,
+            deferred_at,
             archives,
             config,
             force_load,
@@ -2505,15 +2703,100 @@ fn map_input(
     inputs: &mut Vec<LinkInput>,
     archives: &mut Vec<LinkArchive>,
     dylibs: &mut Vec<Dylib>,
+    deferred: &mut Vec<pgr_core::DeferredInput>,
+    deferred_at: &mut std::collections::BTreeSet<usize>,
+    defer_objects: bool,
 ) -> Result<(), DriverError> {
-    let bytes = std::fs::read(path).map_err(|source| DriverError::Io {
-        path: path.to_string(),
-        source,
-    })?;
     // M60: the mapped input rides the record whichever kind it turns out
     // to be (ld64's object/dylib/archive rows are one input-family opcode
     // in the field) — the file the link read is the row, not its class.
+    // The row records at the mapping site, before any byte crosses into
+    // the link (the D6 probe reads a prefix; the full read is the
+    // per-file task's).
+    let metadata = std::fs::metadata(path).map_err(|source| DriverError::Io {
+        path: path.to_string(),
+        source,
+    })?;
     deps.record_input(&dep_path(path))?;
+    if !defer_objects {
+        // The eager face (the resident wire, the `-no_defer`-shaped
+        // lanes): the historical full read.
+        let bytes = std::fs::read(path).map_err(|source| DriverError::Io {
+            path: path.to_string(),
+            source,
+        })?;
+        return map_input_bytes(
+            path, opts_index, opts, cache, inputs, archives, dylibs, bytes,
+        );
+    }
+    // D6 (perf doc §3 D6): argv inputs keep Pass 0 serial only for the
+    // identity work — the stat above, this prefix probe, the kind
+    // dispatch. The library forms still map eagerly (their parsing IS
+    // Pass-0 work: the `.tbd` exports, the dylib scan, the archive
+    // ranlib index); a plain object — thin, or a universal container's
+    // object slice — defers its full read into the Pass-1 per-file task
+    // (`DeferredInput`: the window plus the stat size the LPT schedule
+    // sorts on).
+    let probe = read_prefix(path, metadata.len())?;
+    let dylib_slice = |bytes: &[u8]| {
+        pgr_format::MachHeader64::parse(bytes)
+            .is_ok_and(|h| h.filetype == pgr_format::consts::MH_DYLIB)
+    };
+    if looks_like_tbd(&probe) || dylib_slice(&probe) || pgr_format::is_archive(&probe) {
+        let bytes = std::fs::read(path).map_err(|source| DriverError::Io {
+            path: path.to_string(),
+            source,
+        })?;
+        return map_input_bytes(
+            path, opts_index, opts, cache, inputs, archives, dylibs, bytes,
+        );
+    }
+    if is_llvm_bitcode(&probe) {
+        return Err(DriverError::LtoObject {
+            path: path.to_string(),
+        });
+    }
+    if pgr_format::is_universal(&probe) {
+        // M70: a universal container keeps the eager read — the family
+        // slice table is Pass-0 work (the reader validates every slice
+        // window against the container's own bytes), and only a thin
+        // plain object defers. The full read's own behavior, byte for
+        // byte.
+        let bytes = std::fs::read(path).map_err(|source| DriverError::Io {
+            path: path.to_string(),
+            source,
+        })?;
+        return map_input_bytes(
+            path, opts_index, opts, cache, inputs, archives, dylibs, bytes,
+        );
+    }
+    // The thin object: the window is the whole file (offset 0, the stat
+    // size — the LPT sort's number, taken without reading).
+    let i = opts_index.unwrap_or(usize::MAX);
+    deferred_at.insert(inputs.len() + deferred.len());
+    deferred.push(pgr_core::DeferredInput {
+        name: format!("{path} (input {i})"),
+        path: std::path::PathBuf::from(path),
+        offset: 0,
+        size: metadata.len(),
+    });
+    Ok(())
+}
+
+/// The eager byte dispatch (the D6 library faces and the resident lane):
+/// the M70 universal unwrap, the `.tbd`/dylib/archive arms, the bitcode
+/// refusal — and the plain-object arm the deferred face parks into the
+/// Pass-1 task instead.
+fn map_input_bytes(
+    path: &str,
+    opts_index: Option<usize>,
+    opts: &opts::Options,
+    cache: Option<&pgr_core::cache::PoiCache>,
+    inputs: &mut Vec<LinkInput>,
+    archives: &mut Vec<LinkArchive>,
+    dylibs: &mut Vec<Dylib>,
+    bytes: Vec<u8>,
+) -> Result<(), DriverError> {
     // M70: a universal container rides its arm64 slice — the unwrap runs
     // before the per-kind dispatch, so every arm below links the slice it
     // already linked.
@@ -3035,40 +3318,45 @@ fn run_relocatable(opts: &opts::Options) -> Result<LinkOutcome, DriverError> {
     let started = std::time::Instant::now();
     let mut times = pgr_core::TimeCollector::default();
     let mut traces = pgr_core::trace::TraceCollector::new();
+    let slots = prepared.slots();
     let linked = if timing {
         if opts.trace_path.is_some() && (opts.time || opts.time_json) {
             let mut pair = pgr_core::ObserverPair::new(&mut times, &mut traces);
-            pgr_core::link_reloc_observed(
-                &prepared.inputs,
+            pgr_core::link_reloc_slots_observed(
+                &slots,
                 &prepared.archives,
                 &prepared.config,
                 pgr_core::Parallelism::Auto,
                 &mut pair,
-            )?
+            )
+            .map_err(map_link_err)?
         } else if opts.trace_path.is_some() {
-            pgr_core::link_reloc_observed(
-                &prepared.inputs,
+            pgr_core::link_reloc_slots_observed(
+                &slots,
                 &prepared.archives,
                 &prepared.config,
                 pgr_core::Parallelism::Auto,
                 &mut traces,
-            )?
+            )
+            .map_err(map_link_err)?
         } else {
-            pgr_core::link_reloc_observed(
-                &prepared.inputs,
+            pgr_core::link_reloc_slots_observed(
+                &slots,
                 &prepared.archives,
                 &prepared.config,
                 pgr_core::Parallelism::Auto,
                 &mut times,
-            )?
+            )
+            .map_err(map_link_err)?
         }
     } else {
-        pgr_core::link_reloc(
-            &prepared.inputs,
+        pgr_core::link_reloc_slots(
+            &slots,
             &prepared.archives,
             &prepared.config,
             pgr_core::Parallelism::Auto,
-        )?
+        )
+        .map_err(map_link_err)?
     };
     let image = pgr_emit::build_object_image(&linked, &prepared.config)?;
     // M134: the loaded-object inventory rides the relocatable shape too
@@ -3573,24 +3861,25 @@ fn incremental_relink(
     // subscriber watches (the same entry the one-shot path uses — the
     // Passes 1–3 events land in the caller's collectors; a link through
     // the POI cache is still a parse the consumer waited on).
+    let slots = prepared.slots();
     let result = match observer.as_deref_mut() {
-        Some(obs) => pgr_core::link_observed(
-            &prepared.inputs,
+        Some(obs) => pgr_core::link_slots_observed(
+            &slots,
             &prepared.archives,
             &cfg,
             pgr_core::Parallelism::Auto,
             cache.as_ref(),
             obs,
         ),
-        None => pgr_core::link_cached(
-            &prepared.inputs,
+        None => pgr_core::link_slots_cached(
+            &slots,
             &prepared.archives,
             &cfg,
             pgr_core::Parallelism::Auto,
             cache.as_ref(),
         ),
     }
-    .map_err(|e| RelinkAttempt::Error(e.into()))?;
+    .map_err(|e| RelinkAttempt::Error(map_link_err(e)))?;
     check_force_load(&result, &prepared.force_load).map_err(RelinkAttempt::Error)?;
 
     let plan_started = std::time::Instant::now();
