@@ -191,10 +191,11 @@ pub enum Check {
     /// `S_CSTRING_LITERALS`. The read-side backstop the producer's
     /// stub-synthesis emit-side gate mirrors, regardless of how the
     /// section was produced (a malformed stub section the producer never
-    /// wrote still reports); the producer's own synthesis lane is a
-    /// follow-up, so the family is a no-op on peregrine-linked images
-    /// until it lands and backstops third-party (`ld64`-linked) images
-    /// carrying the section in the meantime.
+    /// wrote still reports); the producer's own synthesis lane landed in
+    /// the M130 follow-up (the selector-classifying resolve arm and the
+    /// stub-synthesis pass, the `m130_objc_stubs` gates beside them), so
+    /// the family gates peregrine-linked images too and backstops
+    /// third-party (`ld64`-linked) images the same way.
     ObjcStubs,
     /// The exit-time terminator-surface contract (M132): the
     /// `S_MOD_TERM_FUNC_POINTERS` section dyld's exit walk consumes
