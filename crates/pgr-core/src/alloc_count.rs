@@ -8,11 +8,14 @@
 //! M1 performance gate ("no allocation in Pass 1–4 hot loops (counted
 //! in CI)") and the hot-path rules' first rule (§5: "No allocation in a
 //! `par_iter` body except into pre-sized per-task arenas"). The
-//! instruction and cache-miss counters stay the §9.1 rig job's (the
-//! dev-class runners do not carry them); this module is the allocation
-//! half a dev-class runner can carry: the seat a counting allocator
-//! feeds, the per-pass attribution windows the M54 observation seam
-//! provides, and the report faces the M55/M58 interchange conventions.
+//! instruction half rides the sibling [`crate::instr_count`] seam — the
+//! plan's bullet names valgrind-class tooling for the per-PR face, and
+//! callgrind's instrumentation answers on the runner class this module
+//! already serves; the perf-stat calibrated faces stay the §9.1 rig
+//! job's. This module is the allocation half: the seat a counting
+//! allocator feeds, the per-pass attribution windows the M54
+//! observation seam provides, and the report faces the M55/M58
+//! interchange conventions.
 //!
 //! Three pieces, one shape:
 //!
