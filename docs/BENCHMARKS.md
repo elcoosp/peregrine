@@ -1331,3 +1331,17 @@ in the row count (2.6× the rows, 2.7× the compute), the read-side face the nig
 headline-corpus publication reads (the hardware gates own the comparable numbers). The
 math and purity contract is the `m137_utilization` gate matrix; the `trace_utilization`
 example walks the chart from a round-tripped trace file.
+
+### M138 — the `-ObjC` pull's Swift admission
+
+The `swift_objc_pull` bench: the `-ObjC` pull's Swift half priced beside the faces it rides
+over the same 64-member archive (16 reflection-carrying members, 16 metadata members, 32
+plain) — `link_64_members/reference_driven` **177.7 µs**, `link_64_members/objc_metadata`
+**364.7 µs**, `link_64_members/swift_probe` **360.4 µs**, `link_64_members/all_load`
+**506.2 µs** — the M43 ladder lands exactly in shape (default ≤ metadata ≈ probe ≤
+`all_load`; the probe and the metadata scan are inside each other's span — the admission
+price is the members it parses, not the probe), and `probe_walk/64_members` **1.61 µs**
+prices the probe itself (~25 ns per member's header-region copy + walk). Recorded on the
+dev sandbox, 100 samples. The determinism and byte-identity locks are the
+`m138_swift_objc_pull` gates; the `swift_objc_pull_link` example walks the silent default
+beside the pull.
