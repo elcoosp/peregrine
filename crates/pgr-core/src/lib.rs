@@ -123,8 +123,8 @@ pub use link::{
 pub use make_undefined::{MakeUndefined, MakeUndefinedError, MakeUndefinedName};
 pub use map::MapJsonError;
 pub use objc::{
-    OBJC_METADATA_PREFIXES, OBJC1_METADATA_PREFIXES, ObjcFamily, classify_objc_metadata,
-    defines_objc_metadata,
+    OBJC_METADATA_PREFIXES, OBJC1_METADATA_PREFIXES, ObjcFamily, SWIFT_SECTION_PREFIX,
+    classify_objc_metadata, defines_objc_metadata, is_swift_code_section, member_has_swift_code,
 };
 pub use object::{DecodedReloc, InputObject, RelocKind, RelocTarget};
 pub use observe::{
