@@ -3414,6 +3414,45 @@ ld64's `-warn_commons` (the man page: "Print a warning whenever a tentative defi
 
 `-warn_unused_dylibs` names ld64's unused-dylib advisory ("Warn about dylibs that are linked by no symbols are used from them", the `ld` man page). The design carries no new pass: the M42 drop's own used-marks walk (`dead_strip_dylibs` prices a dylib used when a referenced name resolves to its export, or when the reference was left to dyld — a dynamic lookup binds flat and may reach any loaded image's exports) becomes the nameable read `Resolution::unused_dylibs()`, over the resolution's kept command list (under `-dead_strip_dylibs` the unbound riders drop before the query runs — the drop is the fix, the query reports only what survives: a needed mark's kept survivor names, the mark's own man text conceding "even if no symbols are used from it"; re-exports exempt as identity obligations, hidden dylibs exempt because no command rides). The decision (`LinkConfig::warn_unused_dylibs`) is the print face's gate, never the image's — a measurement, never a layout product (the byte-identity lock pins the warned image against the un-named decision's). The relocatable output refuses (the object carries no dylib load commands to advise about — the M116/M121 advisory shape: the driver surface's `WarnUnusedConflict`, the layout's re-check and `link_reloc` backing it). The wire v82 carries the decision byte beside the `unused_dylibs` reply tail (the session's own resolution renders — the M62 convention), and the M133/M109 compositions hold: `-w` silences the print while the tally counts, `-fatal_warnings` elevates the tally to a hard exit with no image written. Tests: `m136_warn_unused_dylibs.rs` (core — the query per shape, the byte-identity lock, the relocatable refusal both doors, the determinism and strict gates; driver — the parse pair, the relocatable conflict, the spawn gates: the print and exit 0, the default's silence, the elevation, the `-w` composition), the wire v82 gates (the round-trip), the `warn_unused` bench, and the `warn_unused_dylibs_link` consumer example.
 
+## M138 — the `-ObjC` pull's Swift half (design record)
+
+The architecture doc's M6 row names "**Swift sections and flags**"; ld64's own matcher words
+the sections half exactly: "`<rdar://problem/34686622> -ObjC option should cause all swift
+code in static libraries to be loaded" (apple-opensource/ld64 `macho_relocatable_file.cpp`:
+a member whose `__TEXT` segment carries a **non-empty** section named `__swift*` rides the
+`-ObjC` pull — `sect->size() > 0 && strncmp(sectname, "__swift", 7) == 0 &&
+strcmp(sect->segname(), "__TEXT") == 0`). Peregrine's pull read only the ranlib index
+(M43/M49), so a Swift static-library member — its code reached only through the runtime's
+reflection sections, no metadata symbol in the index — stayed unparsed and its classes
+never linked. The design carries no new pass and no wire byte (the `-ObjC` decision rides
+wire v31 since M43; the probe is that decision's own behavior — the M135 precedent):
+`pgr_core::objc::is_swift_code_section` is ld64's one rule (size, segment, the 7-byte
+prefix — the whole reflection family: `__swift5_types`, `__swift5_fieldmd`,
+`__swift5_reflstr`, `__swift5_entry`, …), and `member_has_swift_code` is the archive-member
+probe — the header and its load commands only, the section's own `segname` field. The
+member window rides unaligned inside the archive bytes and the format readers are
+alignment-sensitive, so the probe copies the header region the walk reads (the fixed
+`mach_header_64` fields through the declared load-command bytes, clamped to the window) —
+the copy `parse_member` makes when it admits; an unparseable member answers `false`, never
+a failure (the lazy fixpoint would never pull it either way). The wire-up: the `cfg.objc`
+pull arm probes the members the index scan missed, in member file order after the metadata
+scan (the eager passes' determinism), and the `-why_load` record names the admission in
+both faces (`LoadDecision::SwiftSections` — the text row "pulled by -ObjC (the swift
+sections)", the JSON `{"kind":"swift_sections"}` — the M62 convention). ld64's sibling
+check in the same matcher — the `__DATA,__objc_catlist` section probe for ObjC2 categories
+carrying no global symbols — stays out of this rung (peregrine's category admission keeps
+the symbol-driven shape M43 named); the probe reads it, no rule acts on it. The default
+keeps every pre-M138 link byte-identical: no probe runs without the knob, and an ObjC-only
+corpus under the knob admits nothing new (the probe finds no `__swift*` sections). Gates:
+the `m138_swift_objc_pull` matrices (core — the pull, the plain control, the metadata lane
+beside the probe, the empty/non-`__TEXT`/non-prefix refusals, the transitive fixpoint, the
+`-r` path, the record faces, the determinism pair; driver — the CLI pull with the strict
+verifier, the default's absence, the record face, the spawn determinism, the `-r` section
+preservation), the `swift_objc_pull` bench (the probe priced beside the default, the M43
+metadata scan and the `-all_load` ceiling; the probe walk ~25 ns per member) and the
+`swift_objc_pull_link` consumer example. The M6 row's remaining half — the Swift **flags**
+(the ABI/language version words the image info carries) — is its own record.
+
 ## M137 — the §9.4 thread-utilization chart (design record)
 
 The roadmap's profiling toolbox names five faces: "`--time` (per pass table + JSON), `--trace` (Chrome-trace-format timeline per thread, so stragglers and idle gaps are visible), `samply`/Instruments on macOS, `perf` + flamegraph on Linux, and a "thread utilization" chart generated by CI for the headline corpus" (§9.4). Four shipped (M58, M61, the external profilers); the chart's data face did not exist at the base commit — the timeline kept the spans, tasks and named lanes (M61/M63/M64/M78) and the trace module doc pointed at "the idle stretch the §9.4 toolbox reads", but nothing computed it. The design carries no new pass and no `LinkConfig` field: `pgr_core::utilization` is the read-side consumer that turns a `TraceReport` into per-lane busy/idle fractions over the timeline's own window (zero to the last span end — the collector's epoch), one row per registry lane in the M64 registry's order, and `UtilizationReport::render` writes the deterministic text chart — the header (window, lane count), then label, span/task counts, busy/idle µs, an integer-permille share and a fixed 40-column bar (one `#` per 25‰). The math is the M58 share and budget-gate convention (integer permille, no float rounding on a CI artifact): a lane's busy time is the sum of its span and task durations, idle is the window minus busy (saturating — an overlapping foreign document cannot render negative idle and its bar caps at the grid), a zero window reports 0 rather than dividing by zero. The chart is a pure function of the document — the round-tripped timeline (`render` → `parse_trace_json`) renders the identical chart, so the CI job reading the stored trace file computes what the link's own collector saw — and two renders of one document are byte-equal, so runs diff line by line. The nightly headline-corpus publication half stays the rig job's (the §9.3 budget-gate precedent: the library face lands, the calibrated publication needs the §9.1 hardware); the face itself is host-free. Gates: the `m137_utilization` matrix (the per-lane math, the byte-exact chart, the round-trip purity, the registry order, the zero window, the default face; the module's unit tests price the capped bar and the undeclared lane), the `utilization` bench (the compute walk and the render price over the collector's multi-lane shapes — the 3-worker/64-task link beside the 16-worker/32-task rig shape), and the `trace_utilization` consumer example (the observed link, the round trip, the chart printed from the restored document).
