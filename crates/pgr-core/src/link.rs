@@ -2074,6 +2074,53 @@ fn pull_archive_members(
                 pulled = metadata_members.len(),
                 "the -ObjC pull named the metadata members"
             );
+            // M138: the pull's Swift half (ld64 rdar 34686622 — "-ObjC
+            // option should cause all swift code in static libraries to
+            // be loaded"). Swift reflection sections have no symbol the
+            // ranlib index could rank — the runtime registers the
+            // metadata by section address — so the members the index
+            // scan missed get the section probe over their own bytes
+            // (the header and its load commands only). The members ride
+            // in member file order after the metadata scan, the same
+            // determinism the eager passes keep.
+            let mut swift_pulled = 0usize;
+            for member in &arch.members {
+                if pulled_set.contains(&(ai, member.offset)) {
+                    continue;
+                }
+                let start = member.offset as usize;
+                let Some(window) = arch
+                    .bytes
+                    .get(start..start.saturating_add(member.size as usize))
+                else {
+                    continue;
+                };
+                if !crate::objc::member_has_swift_code(window) {
+                    continue;
+                }
+                if !pulled_set.insert((ai, member.offset)) {
+                    continue;
+                }
+                let obj = parse_member(
+                    arch,
+                    member,
+                    base_file + pulled.len() as u32,
+                    cfg.cpu,
+                    cfg.dead_strip,
+                    cache,
+                )?;
+                record_names(&obj, &mut defined, &mut undefined);
+                loads
+                    .members
+                    .push(member_row(arch, member, &obj, LoadDecision::SwiftSections));
+                pulled.push(obj);
+                swift_pulled += 1;
+            }
+            tracing::debug!(
+                archive = %arch.name,
+                pulled = swift_pulled,
+                "the -ObjC pull's swift probe named the reflection members"
+            );
         }
     }
 
