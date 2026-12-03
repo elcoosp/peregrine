@@ -27,6 +27,18 @@
 //! ld64's matcher reads ranlib index entries only, and a method rides
 //! its class or category's metadata symbols, so the form has no pull
 //! role; the runtime registers methods by section address).
+//!
+//! M138 widens the pull with ld64's Swift half (rdar 34686622:
+//! "`-ObjC` option should cause all swift code in static libraries to be
+//! loaded"): a member whose `__TEXT` segment carries a non-empty
+//! `__swift*` reflection section rides the pull too — the Swift
+//! runtime registers the reflection metadata by section address
+//! exactly like the `ObjC` classes, so no static reference could ever
+//! seed the fixpoint. The admission is a section-level test
+//! ([`is_swift_code_section`]) the archive-member probe
+//! ([`member_has_swift_code`]) runs over the members the index scan
+//! missed; the pull records the decision separately
+//! (`crate::provenance::LoadDecision::SwiftSections`).
 
 /// The modern `ObjC` metadata symbol prefixes the `-ObjC` pull reads,
 /// in longest-first order (so a classifier can walk them either way).
@@ -203,12 +215,166 @@ pub fn is_objc_msgsend_callsite(name: &[u8]) -> bool {
     objc_msgsend_selector(name).is_some()
 }
 
+/// The section-name prefix ld64's Swift matcher reads (the 7-byte
+/// `__swift` test — `strncmp(sect->sectname(), "__swift", 7) == 0` in
+/// apple-opensource/ld64's `macho_relocatable_file.cpp`). Every
+/// reflection family rides it: `__swift5_types`, `__swift5_fieldmd`,
+/// `__swift5_reflstr`, `__swift5_entry`, …
+pub const SWIFT_SECTION_PREFIX: &[u8] = b"__swift";
+
+/// M138 — ld64's Swift section test, one rule: the section is
+/// non-empty, lives in `__TEXT`, and its name carries the `__swift`
+/// prefix (`sect->size() > 0 && strncmp(sectname, "__swift", 7) == 0
+/// && strcmp(segname, "__TEXT") == 0`, the rdar 34686622 matcher the
+/// `-ObjC` pull runs over archive members). The runtime registers
+/// Swift reflection metadata by section address exactly like the
+/// `ObjC` classes, so a member whose only reachability is its reflection
+/// sections can never be pulled by a symbol reference.
+#[must_use]
+pub fn is_swift_code_section(segment: &[u8], name: &[u8], size: u64) -> bool {
+    size > 0 && name.starts_with(SWIFT_SECTION_PREFIX) && segment == b"__TEXT"
+}
+
+/// M138 — the archive-member probe ld64's `-ObjC` pull runs: true when
+/// the member's Mach-O header carries a [`is_swift_code_section`]
+/// section. The walk is the header and its load commands only (the
+/// sections' names, segments and sizes — no symbol or relocation
+/// parse), reading the section's own `segname` field (ld64's
+/// `sect->segname()` test — the field every section row carries).
+///
+/// The member window inside [`crate::link::LinkArchive::bytes`] is
+/// rarely 8-byte aligned in memory and the `pgr-format` readers are
+/// alignment-sensitive, so the probe first copies the header region —
+/// the fixed `mach_header_64` fields through the load commands the
+/// header declares, clamped to the window's own length — into an
+/// aligned scratch buffer (`parse_member` copies for the same reason
+/// when it admits). A member whose header does not parse answers
+/// `false` (the member keeps the reference-driven rule; the probe
+/// never turns a non-Mach-O member into a link failure — the lazy
+/// fixpoint would never pull it either way).
+#[must_use]
+pub fn member_has_swift_code(bytes: &[u8]) -> bool {
+    use pgr_format::{LoadCommandIter, LoadCommandKind, MachHeader64, SegmentCommand64};
+    if bytes.len() < MachHeader64::SIZE {
+        return false;
+    }
+    let sizeofcmds = match <[u8; 4]>::try_from(&bytes[20..24]) {
+        Ok(raw) => u32::from_le_bytes(raw) as usize,
+        Err(_) => return false,
+    };
+    let head_end = MachHeader64::SIZE
+        .saturating_add(sizeofcmds)
+        .min(bytes.len());
+    let head = bytes[..head_end].to_vec();
+    let Ok(header) = MachHeader64::parse(&head) else {
+        return false;
+    };
+    let Ok(mut it) =
+        LoadCommandIter::new(&head, MachHeader64::SIZE, header.ncmds, header.sizeofcmds)
+    else {
+        return false;
+    };
+    while let Ok(Some(cmd)) = it.next_command() {
+        if cmd.kind != LoadCommandKind::Segment64 {
+            continue;
+        }
+        let Ok(seg) = SegmentCommand64::parse(cmd.bytes, 0) else {
+            continue;
+        };
+        let Ok(sects) = seg.sections(cmd.bytes, SegmentCommand64::SIZE) else {
+            continue;
+        };
+        for sect in sects {
+            let end = sect
+                .segname
+                .iter()
+                .position(|&b| b == 0)
+                .unwrap_or(sect.segname.len());
+            if is_swift_code_section(&sect.segname[..end], &sect.sectname, sect.size) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        OBJC_METADATA_PREFIXES, OBJC1_METADATA_PREFIXES, ObjcFamily, classify_objc_metadata,
-        defines_objc_metadata, is_objc_msgsend_callsite, objc_msgsend_selector,
+        OBJC_METADATA_PREFIXES, OBJC1_METADATA_PREFIXES, ObjcFamily, SWIFT_SECTION_PREFIX,
+        classify_objc_metadata, defines_objc_metadata, is_objc_msgsend_callsite,
+        is_swift_code_section, member_has_swift_code, objc_msgsend_selector,
     };
+
+    #[test]
+    fn the_swift_section_test_is_ld64s_matcher() {
+        // ld64's exact rule (rdar 34686622): non-empty, `__TEXT`, the
+        // 7-byte `__swift` prefix.
+        assert!(is_swift_code_section(b"__TEXT", b"__swift5_types", 16));
+        assert!(is_swift_code_section(
+            b"__TEXT",
+            b"__swift5_reflstr_more",
+            1
+        ));
+        assert!(
+            !is_swift_code_section(b"__TEXT", b"__swift5_types", 0),
+            "empty"
+        );
+        assert!(
+            !is_swift_code_section(b"__DATA", b"__swift5_types", 16),
+            "segment"
+        );
+        assert!(
+            !is_swift_code_section(b"__TEXT", b"__sw5_types", 16),
+            "prefix"
+        );
+        assert_eq!(SWIFT_SECTION_PREFIX, b"__swift");
+    }
+
+    #[test]
+    fn the_member_probe_walks_the_header() {
+        let mut b = pgr_fixtures::ObjectBuilder::new("swift.o");
+        let text = b.add_section(pgr_fixtures::ObjectSection::text(
+            "__text",
+            vec![0xC0, 0x03, 0x5F, 0xD6],
+            vec![],
+        ));
+        b.add_symbol(pgr_fixtures::ObjectSymbol::Defined {
+            name: "_f".into(),
+            section_index: text,
+            value: 0,
+            weak: false,
+        });
+        let _ = b.add_section(pgr_fixtures::ObjectSection {
+            name: "__swift5_fieldmd".into(),
+            segment: "__TEXT".into(),
+            align_log2: 3,
+            flags: pgr_format::consts::S_REGULAR,
+            data: vec![0u8; 16],
+            relocs: vec![],
+        });
+        let bytes = b.build().expect("the object builds");
+        assert!(member_has_swift_code(&bytes));
+
+        let mut plain = pgr_fixtures::ObjectBuilder::new("plain.o");
+        let text = plain.add_section(pgr_fixtures::ObjectSection::text(
+            "__text",
+            vec![0xC0, 0x03, 0x5F, 0xD6],
+            vec![],
+        ));
+        plain.add_symbol(pgr_fixtures::ObjectSymbol::Defined {
+            name: "_g".into(),
+            section_index: text,
+            value: 0,
+            weak: false,
+        });
+        let plain = plain.build().expect("the object builds");
+        assert!(!member_has_swift_code(&plain));
+        assert!(
+            !member_has_swift_code(b"not a mach-o image at all"),
+            "an unparseable member answers false, never a failure"
+        );
+    }
 
     #[test]
     fn the_metadata_family_classifies() {
