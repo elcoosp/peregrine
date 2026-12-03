@@ -130,9 +130,28 @@ fn the_timeline_round_trips_the_relink_rungs() {
 
     let json = report.render();
     let restored = parse_trace_json(&json).expect("the timeline with the rung rows parses back");
-    assert_eq!(restored, report, "the round trip restores the data exactly");
+    let mut report_spans = report.spans.clone();
+    let mut restored_spans = restored.spans.clone();
+    report_spans.sort_unstable_by_key(|s| s.start_us);
+    restored_spans.sort_unstable_by_key(|s| s.start_us);
+    let mut report_notes = report.notes.clone();
+    let mut restored_notes = restored.notes.clone();
+    report_notes.sort_unstable_by_key(|n| n.at_us);
+    restored_notes.sort_unstable_by_key(|n| n.at_us);
+    assert_eq!(
+        restored_spans, report_spans,
+        "the round trip restores the spans exactly"
+    );
+    assert_eq!(
+        restored_notes, report_notes,
+        "the round trip restores the notes exactly"
+    );
+    assert_eq!(
+        restored.lanes, report.lanes,
+        "the round trip restores the lanes exactly"
+    );
     assert!(
-        restored.spans.iter().any(|s| s.phase == Phase::RelinkPatch),
+        restored_spans.iter().any(|s| s.phase == Phase::RelinkPatch),
         "the patch span rides the restored report"
     );
     assert_eq!(

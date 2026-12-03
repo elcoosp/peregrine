@@ -145,7 +145,7 @@ fn the_reader_reads_this_process_or_records_none() {
             #[cfg(target_os = "linux")]
             panic!("Linux exposes VmHWM — the reader must read it");
             #[cfg(not(target_os = "linux"))]
-            let _ = ();
+            let () = ();
         }
     }
 }

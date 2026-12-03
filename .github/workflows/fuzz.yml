@@ -46,6 +46,8 @@ jobs:
           printf -- '--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-macos ]\ninstall-name: /usr/lib/libSystem.B.dylib\ncurrent-version: 1.2.3\ncompatibility-version: 1.0.0\nexports:\n  - targets: [ arm64-macos ]\n    symbols: [ _printf, _strlen ]\n    weak-symbols: [ _weakfn ]\n...\n' > fuzz/corpus/parse_tbd/libsystem-v4.tbd
           printf -- '--- !tbd-tbd-version-3.0\ntbd-version: 3\ntargets: [ arm64-macos ]\nuuids: [ arm64-macos: 1234 ]\ninstall-name: /usr/lib/libold.dylib\ncurrent-version: 1.2.3\nexports:\n  - targets: [ arm64-macos ]\n    symbols: [ _old ]\n...\n' > fuzz/corpus/parse_tbd/libold-v3.tbd
       - name: Run (${{ matrix.target }}, 120 s)
+        env:
+          RUSTFLAGS: "-C target-feature=-crt-static"
         run: |
           cargo +nightly fuzz run ${{ matrix.target }} \
             -- -max_total_time=120 -rss_limit_mb=4096
