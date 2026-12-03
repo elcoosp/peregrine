@@ -23,3 +23,8 @@ docs/launch.md
 # mistake; the pattern keeps it from re-landing — fixture `.o` bytes
 # ride `std::env::temp_dir()`, never the repo tree)
 /crates/pgr-driver/out.o
+
+# The ship ceremony files (the delivery manifest and the PR body ride
+# untracked — the tree stays clean of process artifacts)
+/ship.toml
+/.github/pr-body.md
