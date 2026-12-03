@@ -348,6 +348,14 @@ harness = false
 [[bench]]
 name = "objc"
 harness = false
+# The M138 Swift-pull bench: the -ObjC pull's swift half priced beside
+# the faces it rides (the reference-driven default, the M43 metadata
+# scan, the header-region probe, -all_load) over a 64-member archive
+# with a quarter of the members carrying a reflection section — the
+# probe reads each un-admitted member's header region once.
+[[bench]]
+name = "swift_objc_pull"
+harness = false
 
 # The M130 synthesis bench (the design record's named follow-up — the
 # block docs/BENCHMARKS.md carried ahead of the code): the link cost over
