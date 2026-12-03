@@ -423,6 +423,12 @@ pub enum LoadDecision {
     /// The `-ObjC` metadata pull: the ranlib index names a class,
     /// metaclass or category the runtime registers by section address.
     ObjcMetadata,
+    /// The `-ObjC` pull's Swift half (M138 — ld64 rdar 34686622:
+    /// "`-ObjC` option should cause all swift code in static libraries to
+    /// be loaded"): the member's `__TEXT` segment carries a non-empty
+    /// `__swift*` reflection section, and the Swift runtime registers
+    /// the metadata by section address exactly like the `ObjC` classes.
+    SwiftSections,
     /// The S7 lazy fixpoint: `seed` names the still-unresolved
     /// reference whose index entry reached this member.
     Reference {
@@ -477,6 +483,9 @@ impl LoadReport {
                 LoadDecision::ObjcMetadata => {
                     let _ = writeln!(s, "  pulled by -ObjC (the metadata family)");
                 }
+                LoadDecision::SwiftSections => {
+                    let _ = writeln!(s, "  pulled by -ObjC (the swift sections)");
+                }
                 LoadDecision::Reference { seed } => {
                     let _ = writeln!(s, "  pulled for {seed} (the lazy fixpoint)");
                 }
@@ -518,6 +527,7 @@ impl LoadReport {
                 match &m.decision {
                     LoadDecision::AllLoad => "{\"kind\":\"all_load\"}".to_string(),
                     LoadDecision::ObjcMetadata => "{\"kind\":\"objc_metadata\"}".to_string(),
+                    LoadDecision::SwiftSections => "{\"kind\":\"swift_sections\"}".to_string(),
                     LoadDecision::Reference { seed } => format!(
                         "{{\"kind\":\"reference\",\"seed\":{}}}",
                         crate::map::escape_json(seed)
