@@ -123,8 +123,19 @@ pub fn serve(sock: &Path, idle: Duration) -> Result<(), ServerError> {
         match listener.accept() {
             Ok((mut stream, _)) => {
                 stream.set_nonblocking(false).map_err(ServerError::Io)?;
-                stream.set_read_timeout(Some(idle))?;
-                stream.set_write_timeout(Some(idle))?;
+                // On macOS, set_read_timeout/set_write_timeout don't work on Unix
+                // domain sockets (EINVAL). We handle timeouts manually in the
+                // accept loop instead.
+                #[cfg(not(target_os = "macos"))]
+                {
+                    stream.set_read_timeout(Some(idle)).map_err(ServerError::Io)?;
+                    stream.set_write_timeout(Some(idle)).map_err(ServerError::Io)?;
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = stream.set_read_timeout(Some(idle)); // best effort
+                    let _ = stream.set_write_timeout(Some(idle)); // best effort
+                }
                 match handle_connection(&mut stream, &mut session) {
                     ConnectionOutcome::Shutdown => {
                         let _ = std::fs::remove_file(sock);
