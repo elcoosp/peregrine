@@ -1,6 +1,6 @@
 # Peregrine Benchmarks — Recorded Baselines
 
-**Status: M0–M71 surfaces recorded on the dev sandbox** (M47–M52 as shape-parity gates — initial runs noted inline). These numbers exist to (a) prove the
+**Status: M0–M138 surfaces recorded on the dev sandbox** (M47–M52 as shape-parity gates — initial runs noted inline; the doc's rounds below carry the M90–M138 knob-parity and reporting faces). These numbers exist to (a) prove the
 harness works end-to-end from day one and (b) give each pass a regression anchor.
 
 > [!WARNING]
