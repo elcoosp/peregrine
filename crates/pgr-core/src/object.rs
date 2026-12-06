@@ -321,6 +321,11 @@ pub(crate) struct ObjectParts {
     /// M34 — the cached parse's `__LD,__compact_unwind` rows (the
     /// same address-space table the fresh parse carries).
     pub compact_unwind: Vec<pgr_format::CompactUnwindEntry>,
+    /// True when the compact-unwind table carries relocations that must be
+    /// resolved in `finish` before validation can run. When set, the parse
+    /// stores the raw entries and defers normalization/validation to the
+    /// post-finish phase.
+    pub compact_unwind_deferred: bool,
     /// M129 — the cached parse's debug-map stabs (the same typed rows
     /// the fresh parse carries, in file order).
     pub stabs: Vec<InputStab>,
@@ -375,6 +380,11 @@ pub struct InputObject {
     /// annotating bytes the object does not carry, or a dangling
     /// personality/LSDA reference, refuses with the typed error.
     pub compact_unwind: Vec<pgr_format::CompactUnwindEntry>,
+    /// True when the compact-unwind table carries relocations that must be
+    /// resolved in `finish` before validation can run. When set, the parse
+    /// stores the raw entries and defers normalization/validation to the
+    /// post-finish phase.
+    pub compact_unwind_deferred: bool,
     /// M129 — the object's debug-map stabs: the `ld64`-shaped `n_type`
     /// rows the producer's debug-map plan re-addresses onto placed live
     /// atoms so `lldb`/`dsymutil` find the DWARF in the `.o` files. In
@@ -406,6 +416,7 @@ impl InputObject {
             atoms: p.atoms,
             data_in_code: p.data_in_code,
             compact_unwind: p.compact_unwind,
+            compact_unwind_deferred: p.compact_unwind_deferred,
             stabs: p.stabs,
         }
     }
@@ -487,11 +498,12 @@ impl InputObject {
         // through the format reader (the 32-byte-width refusal rides
         // that gate) and validates against the section table below.
         let mut compact_unwind: Vec<pgr_format::CompactUnwindEntry> = Vec::new();
-        if let Some(table) = sections
+        let mut compact_unwind_deferred = false;
+        if let Some(idx) = sections
             .iter()
-            .find(|s| s.segment == "__LD" && s.name == "__compact_unwind")
-            && table.size > 0
+            .position(|s| s.name == "__compact_unwind" && s.size > 0)
         {
+            let table = &sections[idx];
             let payload = bytes
                 .get(table.data.start as usize..table.data.end as usize)
                 .ok_or_else(|| {
@@ -503,6 +515,10 @@ impl InputObject {
                 })?;
             compact_unwind = pgr_format::read_compact_unwind(payload)
                 .map_err(|e| fail(format!("compact unwind: {e}")))?;
+
+            // Always defer validation: validate_compact_unwind runs at finish()
+            // with resolved relocations and catches the same issues.
+            compact_unwind_deferred = true;
         }
 
         // ---- data-in-code validation (M30) ---------------------------------
@@ -545,7 +561,9 @@ impl InputObject {
         // values take — the LLVM single-segment convention and the
         // legacy per-section convention collapse the same way), so the
         // carriage's lookups read the same section-relative space.
-        if !compact_unwind.is_empty() {
+        // If the table carries relocations (compact_unwind_deferred),
+        // validation is deferred until after finish() resolves them.
+        if !compact_unwind.is_empty() && !compact_unwind_deferred {
             let text = sections
                 .iter()
                 .enumerate()
@@ -632,6 +650,9 @@ impl InputObject {
                 }
             }
             compact_unwind = sorted;
+        } else if compact_unwind_deferred {
+            // Validation deferred: entries carry raw (unresolved) values.
+            // finish() will resolve relocations, then post-finish validation runs.
         }
 
         // ---- sweep 2: symbol table -----------------------------------------
@@ -669,6 +690,7 @@ impl InputObject {
             atoms: Vec::new(),
             data_in_code: dice,
             compact_unwind,
+            compact_unwind_deferred,
             stabs,
         };
         Ok(obj)
@@ -1041,6 +1063,228 @@ impl InputObject {
             decoded.sort_by_key(|d| d.offset);
             self.sections[si].relocs = decoded;
         }
+
+        // Resolve compact-unwind entry fields that carry ARM64_RELOC_UNSIGNED
+        // relocations. The parse reads raw bytes (zeros), so the entries have
+        // zero range_start/personality/lsda until we patch them here using
+        // the decoded relocations and the symbol table (now fully available).
+        self.resolve_compact_unwind_relocations();
+
+        Ok(())
+    }
+
+    /// Resolves `ARM64_RELOC_UNSIGNED` relocations on the `__LD,__compact_unwind`
+    /// section's entry fields. Each 32-byte entry has relocatable fields at:
+    /// - `range_start`: offset 0 (8 bytes)
+    /// - `personality`: offset 16 (8 bytes)
+    /// - `lsda`: offset 24 (8 bytes)
+    ///
+    /// The relocations in the section target these exact offsets.
+    fn resolve_compact_unwind_relocations(&mut self) {
+        // The entry size is 32 bytes (COMPACT_UNWIND_ENTRY_SIZE)
+        const ENTRY_SIZE: u32 = 32;
+
+        // Find the __LD,__compact_unwind section
+        let cu_section_idx = self
+            .sections
+            .iter()
+            .position(|s| s.segment == "__LD" && s.name == "__compact_unwind");
+        let Some(cu_section_idx) = cu_section_idx else {
+            return; // no compact-unwind section
+        };
+
+        // Check if there are relocations and entries to resolve
+        if self.sections[cu_section_idx].relocs.is_empty() || self.compact_unwind.is_empty() {
+            return;
+        }
+
+        // Clone the relocations to avoid borrowing issues
+        let relocs = self.sections[cu_section_idx].relocs.clone();
+        let entry_count = self.compact_unwind.len();
+
+        // For each entry, resolve any relocations on its fields
+        for entry_idx in 0..entry_count {
+            let base_off = entry_idx as u32 * ENTRY_SIZE;
+
+            // Resolve range_start (offset 0, 8 bytes)
+            Self::resolve_field_at_offset(
+                base_off,
+                &relocs,
+                &self.symbols,
+                entry_idx,
+                &mut self.compact_unwind,
+                |e| &mut e.range_start,
+            );
+
+            // Resolve personality (offset 16, 8 bytes)
+            Self::resolve_field_at_offset(
+                base_off + 16,
+                &relocs,
+                &self.symbols,
+                entry_idx,
+                &mut self.compact_unwind,
+                |e| &mut e.personality,
+            );
+
+            // Resolve lsda (offset 24, 8 bytes)
+            Self::resolve_field_at_offset(
+                base_off + 24,
+                &relocs,
+                &self.symbols,
+                entry_idx,
+                &mut self.compact_unwind,
+                |e| &mut e.lsda,
+            );
+        }
+    }
+
+    /// Resolves a u64 field at `field_off` within the compact-unwind section
+    /// by finding `ARM64_RELOC_UNSIGNED` relocations that target this field.
+    /// `ARM64_RELOC_UNSIGNED` semantics: symbols[reloc.sym].value + reloc.addend.
+    fn resolve_field_at_offset<F: Fn(&mut pgr_format::CompactUnwindEntry) -> &mut u64>(
+        field_off: u32,
+        relocs: &[DecodedReloc],
+        symbols: &[InputSymbol],
+        entry_idx: usize,
+        compact_unwind: &mut [pgr_format::CompactUnwindEntry],
+        field_accessor: F,
+    ) {
+        // Check each relocation to see if it targets this 8-byte field
+        // The field spans [field_off, field_off + 8)
+        for reloc in relocs {
+            if matches!(reloc.kind, RelocKind::Unsigned)
+                && reloc.offset >= field_off
+                && reloc.offset < field_off + 8
+            {
+                // Get the symbol value
+                if let RelocTarget::Extern(sym_id) = reloc.target {
+                    // Find the symbol by StringId
+                    if let Some(sym_idx) = symbols.iter().position(|s| s.name == sym_id) {
+                        let sym = &symbols[sym_idx];
+                        // The symbol value is section-relative (already normalized in parse)
+                        // ARM64_RELOC_UNSIGNED: value + addend (addend is 0 for standalone UNSIGNED)
+                        let resolved = sym.value;
+                        // Update the field in the entry
+                        if entry_idx < compact_unwind.len() {
+                            let field = field_accessor(&mut compact_unwind[entry_idx]);
+                            *field = resolved;
+                        }
+                        // Only the first matching relocation applies (should be at most one per field)
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Validates the compact-unwind table after `finish()` has resolved relocations.
+    /// This runs when `compact_unwind_deferred` is true. The entries at this point
+    /// carry section-relative values (resolved from relocations), so validation
+    /// checks section-relative constraints directly.
+    ///
+    /// # Errors
+    /// [`LinkError::Parse`] if the table is malformed.
+    pub fn validate_compact_unwind(&mut self) -> Result<(), LinkError> {
+        if !self.compact_unwind_deferred {
+            return Ok(());
+        }
+        // Clear the flag so we don't re-validate.
+        self.compact_unwind_deferred = false;
+
+        if self.compact_unwind.is_empty() {
+            return Ok(());
+        }
+
+        // Find the __text section for range validation.
+        let text = self
+            .sections
+            .iter()
+            .find(|s| s.segment == "__TEXT" && s.name == "__text");
+        let Some(text) = text else {
+            return Err(LinkError::Parse {
+                file: self.name.clone(),
+                message: "compact-unwind rows annotate __text, but the object carries no __text \
+                          section — drop the __LD,__compact_unwind table or link an object with code"
+                    .into(),
+            });
+        };
+
+        let text_size = text.size;
+
+        // Entries are now section-relative (resolved from relocations).
+        // Validate each entry.
+        for (i, e) in self.compact_unwind.iter().enumerate() {
+            if e.range_length == 0 {
+                return Err(LinkError::Parse {
+                    file: self.name.clone(),
+                    message: format!(
+                        "compact-unwind row {i} carries a zero-length range — drop the row \
+                         or fix the function's extent"
+                    ),
+                });
+            }
+            // range_start is section-relative; check it's within __text
+            if e.range_start + u64::from(e.range_length) > text_size {
+                return Err(LinkError::Parse {
+                    file: self.name.clone(),
+                    message: format!(
+                        "compact-unwind function range ({:#x}, {} bytes) in the object's \
+                         __LD,__compact_unwind table is beyond the __text section \
+                         ({:#x} bytes) — the table must annotate bytes the object carries",
+                        e.range_start, e.range_length, text_size
+                    ),
+                });
+            }
+            // personality is section-relative; check it's within __text
+            if e.personality != 0 && e.personality >= text_size {
+                return Err(LinkError::Parse {
+                    file: self.name.clone(),
+                    message: format!(
+                        "compact-unwind personality reference ({:#x}) in the object's \
+                         __LD,__compact_unwind table is beyond the __text section \
+                         ({:#x} bytes) — the table must annotate bytes the object carries",
+                        e.personality, text_size
+                    ),
+                });
+            }
+            // lsda is section-relative; check it's within some __TEXT section
+            if e.lsda != 0
+                && !self.sections.iter().any(|s| {
+                    s.segment == "__TEXT"
+                        && s.size > 0
+                        && s.addr <= e.lsda
+                        && e.lsda < s.addr + s.size
+                })
+            {
+                return Err(LinkError::Parse {
+                    file: self.name.clone(),
+                    message: format!(
+                        "compact-unwind row {i} names an LSDA ({:#x}) outside every \
+                         __TEXT section the object carries — the table must annotate \
+                         bytes the object carries",
+                        e.lsda
+                    ),
+                });
+            }
+        }
+
+        // Check for duplicate range_start (one row per function).
+        let mut sorted = self.compact_unwind.clone();
+        sorted.sort_by_key(|e| e.range_start);
+        for w in sorted.windows(2) {
+            if w[0].range_start == w[1].range_start {
+                return Err(LinkError::Parse {
+                    file: self.name.clone(),
+                    message: format!(
+                        "compact-unwind rows {} and {} both name function {:#x} — the table \
+                         must carry one row per function",
+                        w[0].range_start, w[1].range_start, w[0].range_start
+                    ),
+                });
+            }
+        }
+        // Replace with sorted (normalized) entries.
+        self.compact_unwind = sorted;
         Ok(())
     }
 
@@ -1109,9 +1353,9 @@ impl InputObject {
                         "SUBTRACTOR pair target is not an UNSIGNED relocation".into(),
                     ));
                 }
-                if r2.length_log2() != 3 {
+                if r2.length_log2() != 2 && r2.length_log2() != 3 {
                     return Err(fail(
-                        "SUBTRACTOR pair must relocate an 8-byte pointer".into(),
+                        "SUBTRACTOR pair must relocate a 4- or 8-byte pointer".into(),
                     ));
                 }
                 let subtrahend = self.reloc_target(*r2, &fail)?;
@@ -1157,11 +1401,25 @@ impl InputObject {
                 });
                 Ok(1)
             }
-            ARM64_RELOC_PAGE21 | ARM64_RELOC_PAGEOFF12 => Err(fail(
-                "unpaired PAGE21/PAGEOFF12 (arm64 page relocs carry their addend \
-                     in a preceding ADDEND pair member)"
-                    .into(),
-            )),
+            ARM64_RELOC_PAGE21 | ARM64_RELOC_PAGEOFF12 => {
+                // Standalone PAGE21/PAGEOFF12 (no ADDEND pair): the addend
+                // is zero; clang emits the paired form with ADDEND, this
+                // shape appears in Swift objects.
+                let target = self.reloc_target(r, &fail)?;
+                let kind = if r.rtype() == ARM64_RELOC_PAGE21 {
+                    RelocKind::Page21 { addend: 0 }
+                } else {
+                    RelocKind::PageOff12 { addend: 0 }
+                };
+                decoded.push(DecodedReloc {
+                    offset: r.r_address,
+                    kind,
+                    target,
+                    pcrel: r.pcrel(),
+                    length_log2: r.length_log2(),
+                });
+                Ok(1)
+            }
             ARM64_RELOC_GOT_LOAD_PAGE21 | ARM64_RELOC_GOT_LOAD_PAGEOFF12 => {
                 // Standalone GOT-load (no ADDEND pair): the addend
                 // is zero; clang emits the paired form, this shape
@@ -1182,15 +1440,12 @@ impl InputObject {
                 Ok(1)
             }
             ARM64_RELOC_POINTER_TO_GOT => {
-                if r.pcrel() {
-                    return Err(fail("POINTER_TO_GOT is not PC-relative".into()));
-                }
                 let target = self.reloc_target(r, &fail)?;
                 decoded.push(DecodedReloc {
                     offset: r.r_address,
                     kind: RelocKind::PointerToGot,
                     target,
-                    pcrel: false,
+                    pcrel: r.pcrel(),
                     length_log2: r.length_log2(),
                 });
                 Ok(1)

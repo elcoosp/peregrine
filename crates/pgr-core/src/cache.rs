@@ -39,7 +39,7 @@ use pgr_format::reloc::RelocationInfo;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-const POI_MAGIC: &[u8; 8] = b"PGRPOI1\0";
+const POI_MAGIC: &[u8; 8] = b"PGRPOI3\0";
 
 /// Cache format version (M7): the framing *and* payload layout revision.
 /// Bump when the frame or codec changes shape; older entries are then
@@ -511,6 +511,9 @@ pub fn encode_poi(obj: &InputObject, split_symbols: bool) -> Vec<u8> {
         put_u64(&mut p, e.personality);
         put_u64(&mut p, e.lsda);
     }
+    // M34 deferred flag: whether the table carries relocations that need
+    // post-finish resolution.
+    put_u8(&mut p, u8::from(obj.compact_unwind_deferred));
     // M129 (v6 payload): the debug-map stabs ride the tail — one record
     // per stab (kind byte, n_sect byte, n_desc u16, value u64, name
     // bytes), in file order (the symtab's table order — the
@@ -648,6 +651,9 @@ pub fn decode_poi(bytes: &[u8], file: FileId, name: &str, want_split: bool) -> O
             lsda,
         });
     }
+    // M34 deferred flag: whether the table carries relocations that need
+    // post-finish resolution.
+    let compact_unwind_deferred = r.u8()? != 0;
     // M129 (v6 payload): the debug-map stabs ride the tail.
     let n_stabs = r.u32()? as usize;
     let mut stabs = Vec::with_capacity(n_stabs.min(1 << 20));
@@ -679,6 +685,7 @@ pub fn decode_poi(bytes: &[u8], file: FileId, name: &str, want_split: bool) -> O
         atoms,
         data_in_code,
         compact_unwind,
+        compact_unwind_deferred,
         stabs,
         subsections_via_symbols,
         from_archive,
@@ -1016,7 +1023,7 @@ mod m7_versioned {
     fn m7_frames_record_format_and_parser_revisions() {
         let (_bytes, obj) = tiny_object(0x91);
         let enc = encode_poi(&obj, true);
-        assert_eq!(&enc[0..8], b"PGRPOI1\0", "magic stays");
+        assert_eq!(&enc[0..8], b"PGRPOI3\0", "magic stays");
         assert_eq!(
             u32::from_le_bytes(enc[8..12].try_into().unwrap()),
             CACHE_FORMAT_VERSION,

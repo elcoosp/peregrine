@@ -37,9 +37,11 @@ use pgr_core::layout::{LinkConfig, OutputType};
 use pgr_core::link::{LinkInput, link};
 use pgr_core::object::InputObject;
 use pgr_core::unwind::{SynthesisError, UnwindEntry, synthesize};
-use pgr_fixtures::{ObjectBuilder, ObjectSection, ObjectSymbol};
+use pgr_fixtures::{ObjectBuilder, ObjectReloc, ObjectSection, ObjectSymbol};
 use pgr_format::CompactUnwindEntry;
-use pgr_format::consts::{UNWIND_ARM64_MODE_FRAME, UNWIND_ARM64_MODE_FRAMELESS};
+use pgr_format::consts::{
+    ARM64_RELOC_UNSIGNED, RELOC_LENGTH_8, UNWIND_ARM64_MODE_FRAME, UNWIND_ARM64_MODE_FRAMELESS,
+};
 
 /// One `__text` of `n` RET functions (4 bytes each), symbols at every
 /// function start (`_main` for the first when `entry` — only one input
@@ -498,5 +500,131 @@ fn the_relocatable_output_never_engages_the_carriage() {
         reloc.objects[0].compact_unwind.len(),
         2,
         "the parse carries the table (the emit's verbatim surface decides its ride)"
+    );
+}
+
+// ---- the relocation resolution ----------------------------------------------------
+
+/// A compact-unwind table whose `range_start` fields carry `ARM64_RELOC_UNSIGNED`
+/// relocations to distinct __text symbols. Before the fix, the raw bytes are
+/// all zeros so parsing yields duplicate zero offsets ("rows 0 and 0 both name
+/// function 0x0"). After the fix, the `finish()` pass resolves the relocations
+/// and the entries carry the distinct function addresses.
+#[test]
+fn compact_unwind_relocations_are_resolved_in_finish() {
+    // Build an object with two functions in __text and a compact-unwind table
+    // where each entry's range_start (first 8 bytes of the 32-byte entry)
+    // carries an ARM64_RELOC_UNSIGNED relocation to the corresponding function symbol.
+    let mut b = ObjectBuilder::new("test.o").set_subsections_via_symbols(true);
+
+    // __text with two 4-byte functions (just RET instructions)
+    let text = b.add_section(ObjectSection::text(
+        "__text",
+        [0xC0u8, 0x03, 0x5F, 0xD6].repeat(2),
+        vec![],
+    ));
+
+    // Symbols for the two functions at offsets 0 and 4 in __text.
+    // The first must be _main to satisfy the entry symbol requirement.
+    let sym0 = b.add_symbol(ObjectSymbol::Defined {
+        name: "_main".into(),
+        section_index: text,
+        value: 0,
+        weak: false,
+    });
+    let sym1 = b.add_symbol(ObjectSymbol::Defined {
+        name: "_func1".into(),
+        section_index: text,
+        value: 4,
+        weak: false,
+    });
+
+    // Build compact_unwind entries with zero range_start (will be filled by relocations)
+    // Entry size is 32 bytes; range_start is at offset 0 of each entry
+    let entries = vec![
+        CompactUnwindEntry {
+            range_start: 0, // will be relocated to _func0 (value 0)
+            range_length: 4,
+            encoding: UNWIND_ARM64_MODE_FRAME,
+            personality: 0,
+            lsda: 0,
+        },
+        CompactUnwindEntry {
+            range_start: 0, // will be relocated to _func1 (value 4)
+            range_length: 4,
+            encoding: UNWIND_ARM64_MODE_FRAME,
+            personality: 0,
+            lsda: 0,
+        },
+    ];
+
+    // Create the __LD,__compact_unwind section with relocations on range_start
+    let cu_data = pgr_format::write_compact_unwind(&entries);
+    let cu_section = ObjectSection {
+        name: String::from_utf8_lossy(pgr_format::consts::SECT_COMPACT_UNWIND).into_owned(),
+        segment: String::from_utf8_lossy(pgr_format::consts::SEG_COMPACT_UNWIND).into_owned(),
+        align_log2: 3,
+        flags: pgr_format::consts::S_ATTR_DEBUG,
+        data: cu_data,
+        relocs: vec![
+            // Relocation for entry 0's range_start at offset 0
+            ObjectReloc {
+                offset: 0,
+                symbolnum: b.sym_index(sym0),
+                pcrel: false,
+                length_log2: RELOC_LENGTH_8,
+                extern_: true,
+                rtype: ARM64_RELOC_UNSIGNED,
+            },
+            // Relocation for entry 1's range_start at offset 32 (1 * 32)
+            ObjectReloc {
+                offset: 32,
+                symbolnum: b.sym_index(sym1),
+                pcrel: false,
+                length_log2: RELOC_LENGTH_8,
+                extern_: true,
+                rtype: ARM64_RELOC_UNSIGNED,
+            },
+        ],
+    };
+    b.add_section(cu_section);
+
+    let bytes = b.build().expect("the fixture object builds");
+
+    // Link the object through the full pipeline (parse + finish + layout)
+    // This exercises the relocation resolution in finish()
+    let cfg = LinkConfig {
+        dead_strip: false,
+        ..Default::default()
+    };
+    let layout = link(&corpus(bytes), &[], &cfg)
+        .expect("the corpus links")
+        .layout;
+
+    // Find the synthesized __unwind_info section and verify the entries
+    let unwind_section = layout
+        .sections
+        .iter()
+        .find(|s| s.seg_name == "__TEXT" && s.name == "__unwind_info")
+        .expect("the entry-carrying corpus synthesizes __unwind_info");
+    let piece = unwind_section
+        .pieces
+        .first()
+        .expect("unwind_info has a piece");
+    let synth_bytes = &piece.synth.as_ref().expect("piece is synthetic").bytes;
+
+    // Verify we have 2 entries with distinct function offsets
+    let base = text_base(&layout);
+    let count = entry_count(synth_bytes);
+    assert_eq!(count, 2, "two entries synthesized");
+    assert_eq!(
+        entry_function_offset(synth_bytes, 0),
+        base,
+        "first entry tracks _func0 at base"
+    );
+    assert_eq!(
+        entry_function_offset(synth_bytes, 1),
+        base + 4,
+        "second entry tracks _func1 at base+4"
     );
 }

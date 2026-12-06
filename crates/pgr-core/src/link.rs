@@ -877,6 +877,8 @@ fn pull_and_intern(
             });
         }
         obj.finish(&ids[cursor..cursor + take])?;
+        // M34: validate compact-unwind after relocations are resolved in finish().
+        obj.validate_compact_unwind()?;
         cursor += take;
         // M129: patch the stab names with their slice of ids (the names
         // joined the batch right after this object's symbol names).
