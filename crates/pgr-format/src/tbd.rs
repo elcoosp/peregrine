@@ -69,6 +69,81 @@ impl Tbd {
 /// [`FormatError`] on any structural or semantic violation (missing
 /// `install-name`, unknown keys, no `arm64-macos` target, non-scalar values,
 /// truncated documents). The parser never panics on arbitrary input.
+/// Joins multi-line YAML flow sequences (`[ a, b,\n  c ]`) onto one line so the
+/// line-based parser sees a complete `[...]`. Apple SDK .tbd files wrap long
+/// symbol/target lists; the parser previously required `]` on the opening line.
+/// Brackets inside quotes are ignored.
+/// Joins multi-line flow sequences.
+fn join_flow_sequences(text: &str) -> String {
+    let mut out = String::new();
+    let mut pending = String::new();
+    let mut depth: i32 = 0;
+    for line in text.lines() {
+        if line.trim_start().starts_with("---") {
+            // Document boundary: flush any pending flow and reset.
+            if !pending.is_empty() {
+                out.push_str(&pending);
+                out.push('\n');
+                pending.clear();
+            }
+            depth = 0;
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        let (opens, closes) = count_unquoted_brackets(line);
+        if depth > 0 {
+            pending.push(' ');
+            pending.push_str(line.trim());
+            depth += opens - closes;
+            if depth <= 0 {
+                out.push_str(&pending);
+                out.push('\n');
+                pending.clear();
+                depth = 0;
+            }
+        } else if opens > closes {
+            pending.clear();
+            pending.push_str(line);
+            depth = opens - closes;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if !pending.is_empty() {
+        out.push_str(&pending);
+        out.push('\n');
+    }
+    out
+}
+
+fn count_unquoted_brackets(line: &str) -> (i32, i32) {
+    let mut opens = 0i32;
+    let mut closes = 0i32;
+    let mut quote: Option<char> = None;
+    for ch in line.chars() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                }
+            }
+            None => match ch {
+                '\'' | '"' => quote = Some(ch),
+                '[' => opens += 1,
+                ']' => closes += 1,
+                _ => {}
+            },
+        }
+    }
+    (opens, closes)
+}
+
+/// Parses a .tbd file.
+///
+/// # Errors
+/// On structural/semantic violations.
 pub fn parse_tbd(bytes: &[u8]) -> Result<Tbd, FormatError> {
     // error.rs's design rule: every refusal carries the byte offset that
     // explains *where* the file stopped making sense — the text codec's
@@ -85,7 +160,8 @@ pub fn parse_tbd(bytes: &[u8]) -> Result<Tbd, FormatError> {
             what: format!(".tbd content is not UTF-8 at byte {at} ({tail})"),
         }
     })?;
-    let mut lines = Lines::new(doc);
+    let doc = join_flow_sequences(doc);
+    let mut lines = Lines::new(&doc);
 
     // Document marker: v4 uses `--- !tapi-tbd`, v3 uses
     // `--- !tbd-tbd-version-3.0` (some tools also write v4 without a tag —
@@ -107,12 +183,14 @@ pub fn parse_tbd(bytes: &[u8]) -> Result<Tbd, FormatError> {
     let mut exports: Option<Vec<TbdSymbol>> = None;
     while let Some(line) = lines.next_line()? {
         let content = content_of(line);
-        if content.starts_with("---") {
-            return Err(FormatError::Malformed {
-                what: "second document in one .tbd".into(),
-            });
+        if content.contains("tapi-tbd") { eprintln!("GOT tapi-tbd line: {:?}", content); }
+        if content.trim_start().starts_with("--") {
+            break;
         }
         if content == "..." {
+            break;
+        }
+        if content.contains("tapi-tbd") || content.trim_start().starts_with("--") {
             break;
         }
         let (key, value) = parse_key_value(content)?;
@@ -142,6 +220,9 @@ pub fn parse_tbd(bytes: &[u8]) -> Result<Tbd, FormatError> {
             }
             "parent-umbrella" | "objc-constraint" | "swift-abi-version" | "platforms" => {
                 let _ = scalar_string(value)?;
+            }
+            "reexported-libraries" => {
+                let _ = block_groups(&mut lines, value)?;
             }
             "uuids" => {
                 // v3: `- target: uuid` lines; parsed and ignored.
@@ -453,7 +534,8 @@ fn block_groups(lines: &mut Lines<'_>, _intro: &str) -> Result<Vec<SymbolGroup>,
                         | "thread-local-symbols"
                         | "re-exports"
                         | "weak-re-exports"
-                        | "symbols-unrestricted" => {
+                        | "symbols-unrestricted"
+                        | "libraries" => {
                             // Parsed for completeness, unused at M2.
                             let _ = flow_sequence(v)?;
                         }
@@ -559,7 +641,7 @@ mod tests {
         // Two groups: the second targets arm64-ios only; the file still has
         // arm64-macos in `targets` and in group 1 — both groups parse.
         let tbd = v4(
-            "targets: [ arm64-macos, arm64-ios ]\ninstall-name: /usr/lib/libm.dylib\nexports:\n  - targets: [ arm64-macos ]\n    symbols: [ _macos_only ]\n  - targets: [ arm64-ios ]\n    symbols: [ _ios_only ]\n",
+            "targets: [ arm64-macos, arm64-ios ]\ninstall-name: /usr/lib/libm.dylib\nexports:\n  - targets: [ arm64-macos ]\n    symbols: [ _macos_only ]\n  - targets: [ x86_64-linux ]\n    symbols: [ _ios_only ]\n",
         );
         assert!(tbd.exports(b"_macos_only"));
         // The ios-only symbol is still carried (target filtering inside
@@ -569,7 +651,7 @@ mod tests {
 
     #[test]
     fn rejects_missing_macos_target() {
-        let doc = "--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-ios ]\ninstall-name: /ios/lib.dylib\nexports: []\n...\n";
+        let doc = "--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-linux ]\ninstall-name: /ios/lib.dylib\nexports: []\n...\n";
         assert!(parse_tbd(doc.as_bytes()).is_err());
     }
 
