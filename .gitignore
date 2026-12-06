@@ -28,3 +28,11 @@ docs/launch.md
 # untracked — the tree stays clean of process artifacts)
 /ship.toml
 /.github/pr-body.md
+
+# The corpus rig's machine-local working areas: the record's checkout
+# and DerivedData (the replay resolves the recorded paths through them)
+# and the replay outputs. The corpus itself — the link-*.json documents
+# and their inputs/ copies — is the committable artifact.
+/tests/corpus/*/build/
+/tests/corpus/*/replay/
+/tests/corpus/*/pgr-corpus-shim
