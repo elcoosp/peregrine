@@ -42,7 +42,7 @@ use pgr_format::CompactUnwindEntry;
 use pgr_format::consts::{
     ARM64_RELOC_UNSIGNED, RELOC_LENGTH_8, UNWIND_ARM64_MODE_FRAME, UNWIND_ARM64_MODE_FRAMELESS,
 };
-
+use pgr_format::unwind::COMPACT_UNWIND_ENTRY_SIZE;
 /// One `__text` of `n` RET functions (4 bytes each), symbols at every
 /// function start (`_main` for the first when `entry` — only one input
 /// may own it).
@@ -626,5 +626,197 @@ fn compact_unwind_relocations_are_resolved_in_finish() {
         entry_function_offset(synth_bytes, 1),
         base + 4,
         "second entry tracks _func1 at base+4"
+    );
+}
+
+#[test]
+fn foodtruck_kit_compact_unwind_distinct_range_starts() {
+    let path = "/Users/adm/Documents/Repos/peregrine/tests/corpus/foodtruck/build/DerivedData/Build/Products/Debug-iphonesimulator/FoodTruckKit.o";
+    let bytes = std::fs::read(path).expect("read file");
+    let mut obj = InputObject::parse(FileId(0), "FoodTruckKit.o", bytes).expect("parse");
+
+    // entry_count must equal section_size / entry_size
+    let cu_section = obj
+        .sections
+        .iter()
+        .find(|s| s.name == "__compact_unwind" && s.size > 0)
+        .expect("__LD,__compact_unwind section");
+    let entry_count = cu_section.size as usize / COMPACT_UNWIND_ENTRY_SIZE;
+    assert_eq!(
+        obj.compact_unwind.len(),
+        entry_count,
+        "entry_count ({}) must equal section_size/entry_size ({}/{})",
+        obj.compact_unwind.len(),
+        cu_section.size,
+        COMPACT_UNWIND_ENTRY_SIZE
+    );
+
+    // Intern symbols and call finish (resolves relocations)
+    let names: Vec<Vec<u8>> = obj.peek_symbol_names().to_vec();
+    let (_interner, ids) = pgr_core::interner::Interner::build(&names);
+    obj.finish(&ids).expect("finish");
+
+    // All range_start values must be distinct (one row per function)
+    let mut starts: Vec<u64> = obj.compact_unwind.iter().map(|e| e.range_start).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    assert_eq!(
+        starts.len(),
+        obj.compact_unwind.len(),
+        "all compact-unwind range_start values must be distinct (one row per function); \
+         found {} distinct out of {} entries",
+        starts.len(),
+        obj.compact_unwind.len()
+    );
+
+    // No entry may resolve to 0x8160 more than once (the symbol mis-indexing bug
+    // collapsed all entries sharing a name onto symbol #75 "l_objectdestroy" at 0x8160)
+    let count_8160 = obj
+        .compact_unwind
+        .iter()
+        .filter(|e| e.range_start == 0x8160)
+        .count();
+    assert!(
+        count_8160 <= 1,
+        "at most one entry may target 0x8160, found {count_8160}"
+    );
+}
+
+/// TDD regression: N>=3 compact-unwind entries whose functionOffset relocs
+/// reference N DISTINCT __text symbols at distinct offsets → resolution yields
+/// N DISTINCT `range_start` values equal to those offsets; `validate_compact_unwind()`
+/// passes strict `one-row-per-function` validation; `entry_count == section_size/entry_size`.
+#[test]
+fn compact_unwind_three_entries_distinct_range_starts() {
+    let mut b = ObjectBuilder::new("test.o").set_subsections_via_symbols(true);
+
+    // __text with three 4-byte functions at offsets 0, 4, 8
+    let text = b.add_section(ObjectSection::text(
+        "__text",
+        [0xC0u8, 0x03, 0x5F, 0xD6].repeat(3),
+        vec![],
+    ));
+
+    // Symbols for the three functions
+    let sym0 = b.add_symbol(ObjectSymbol::Defined {
+        name: "_main".into(),
+        section_index: text,
+        value: 0,
+        weak: false,
+    });
+    let sym1 = b.add_symbol(ObjectSymbol::Defined {
+        name: "_func1".into(),
+        section_index: text,
+        value: 4,
+        weak: false,
+    });
+    let sym2 = b.add_symbol(ObjectSymbol::Defined {
+        name: "_func2".into(),
+        section_index: text,
+        value: 8,
+        weak: false,
+    });
+
+    // Build compact_unwind entries with zero range_start (will be filled by relocations)
+    let entries = vec![
+        CompactUnwindEntry {
+            range_start: 0,
+            range_length: 4,
+            encoding: UNWIND_ARM64_MODE_FRAME,
+            personality: 0,
+            lsda: 0,
+        },
+        CompactUnwindEntry {
+            range_start: 0,
+            range_length: 4,
+            encoding: UNWIND_ARM64_MODE_FRAME,
+            personality: 0,
+            lsda: 0,
+        },
+        CompactUnwindEntry {
+            range_start: 0,
+            range_length: 4,
+            encoding: UNWIND_ARM64_MODE_FRAME,
+            personality: 0,
+            lsda: 0,
+        },
+    ];
+
+    // Create the __LD,__compact_unwind section with relocations on range_start
+    let cu_data = pgr_format::write_compact_unwind(&entries);
+    let cu_section = ObjectSection {
+        name: String::from_utf8_lossy(pgr_format::consts::SECT_COMPACT_UNWIND).into_owned(),
+        segment: String::from_utf8_lossy(pgr_format::consts::SEG_COMPACT_UNWIND).into_owned(),
+        align_log2: 3,
+        flags: pgr_format::consts::S_ATTR_DEBUG,
+        data: cu_data,
+        relocs: vec![
+            ObjectReloc {
+                offset: 0,
+                symbolnum: b.sym_index(sym0),
+                pcrel: false,
+                length_log2: RELOC_LENGTH_8,
+                extern_: true,
+                rtype: ARM64_RELOC_UNSIGNED,
+            },
+            ObjectReloc {
+                offset: 32,
+                symbolnum: b.sym_index(sym1),
+                pcrel: false,
+                length_log2: RELOC_LENGTH_8,
+                extern_: true,
+                rtype: ARM64_RELOC_UNSIGNED,
+            },
+            ObjectReloc {
+                offset: 64,
+                symbolnum: b.sym_index(sym2),
+                pcrel: false,
+                length_log2: RELOC_LENGTH_8,
+                extern_: true,
+                rtype: ARM64_RELOC_UNSIGNED,
+            },
+        ],
+    };
+    b.add_section(cu_section);
+
+    let bytes = b.build().expect("the fixture object builds");
+
+    let cfg = LinkConfig {
+        dead_strip: false,
+        ..Default::default()
+    };
+    let layout = link(&corpus(bytes), &[], &cfg)
+        .expect("the corpus links")
+        .layout;
+
+    // Verify we have 3 entries with distinct function offsets
+    let unwind_section = layout
+        .sections
+        .iter()
+        .find(|s| s.seg_name == "__TEXT" && s.name == "__unwind_info")
+        .expect("the entry-carrying corpus synthesizes __unwind_info");
+    let piece = unwind_section
+        .pieces
+        .first()
+        .expect("unwind_info has a piece");
+    let synth_bytes = &piece.synth.as_ref().expect("piece is synthetic").bytes;
+
+    let base = text_base(&layout);
+    let count = entry_count(synth_bytes);
+    assert_eq!(count, 3, "three entries synthesized");
+    assert_eq!(
+        entry_function_offset(synth_bytes, 0),
+        base,
+        "first entry tracks _main at base+0"
+    );
+    assert_eq!(
+        entry_function_offset(synth_bytes, 1),
+        base + 4,
+        "second entry tracks _func1 at base+4"
+    );
+    assert_eq!(
+        entry_function_offset(synth_bytes, 2),
+        base + 8,
+        "third entry tracks _func2 at base+8"
     );
 }
