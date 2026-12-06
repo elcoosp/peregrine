@@ -133,6 +133,12 @@ pub struct DecodedReloc {
     pub pcrel: bool,
     /// `r_length` exponent.
     pub length_log2: u32,
+    /// Addend from the section data (for `ARM64_RELOC_UNSIGNED` and similar).
+    pub addend: i64,
+    /// For `RelocTarget::Extern`: the direct symbol-table index from
+    /// `r.symbolnum()`. Avoids ambiguous `StringId` lookup when the object
+    /// carries duplicate symbol names (M34 compact-unwind resolution).
+    pub sym_idx: Option<usize>,
 }
 
 /// One input section of a relocatable object.
@@ -640,18 +646,16 @@ impl InputObject {
             // the refusal lands here, at the input boundary).
             let mut sorted = normalized;
             sorted.sort_by_key(|e| e.range_start);
-            // Deduplicate entries with the same range_start (keep first).
-            let mut deduped: Vec<pgr_format::CompactUnwindEntry> = Vec::new();
-            for e in sorted {
-                if deduped
-                    .last()
-                    .map(|last: &pgr_format::CompactUnwindEntry| last.range_start)
-                    != Some(e.range_start)
-                {
-                    deduped.push(e);
+            for w in sorted.windows(2) {
+                if w[0].range_start == w[1].range_start {
+                    return Err(fail(format!(
+                        "compact-unwind rows {:#x} and {:#x} both name function {:#x} — the table \
+                         must carry one row per function",
+                        w[0].range_start, w[1].range_start, w[0].range_start
+                    )));
                 }
             }
-            compact_unwind = deduped;
+            compact_unwind = sorted;
         } else if compact_unwind_deferred {
             // Validation deferred: entries carry raw (unresolved) values.
             // finish() will resolve relocations, then post-finish validation runs.
@@ -1158,21 +1162,22 @@ impl InputObject {
                 && reloc.offset >= field_off
                 && reloc.offset < field_off + 8
             {
-                // Get the symbol value
-                if let RelocTarget::Extern(sym_id) = reloc.target {
-                    // Find the symbol by StringId
-                    if let Some(sym_idx) = symbols.iter().position(|s| s.name == sym_id) {
-                        let sym = &symbols[sym_idx];
-                        // The symbol value is section-relative (already normalized in parse)
-                        // ARM64_RELOC_UNSIGNED: value + addend (addend is 0 for standalone UNSIGNED)
-                        let resolved = sym.value;
-                        // Update the field in the entry
-                        if entry_idx < compact_unwind.len() {
-                            let field = field_accessor(&mut compact_unwind[entry_idx]);
-                            *field = resolved;
+                // Get the symbol value via the direct sym index (avoids
+                // ambiguous StringId lookup when the object carries
+                // duplicate symbol names — M34 compact-unwind resolution).
+                if let RelocTarget::Extern(_) = reloc.target {
+                    if let Some(sym_idx) = reloc.sym_idx {
+                        if let Some(sym) = symbols.get(sym_idx) {
+                            // ARM64_RELOC_UNSIGNED: value + addend (addend from section data)
+                            let resolved = sym.value.wrapping_add(reloc.addend as u64);
+                            // Update the field in the entry
+                            if entry_idx < compact_unwind.len() {
+                                let field = field_accessor(&mut compact_unwind[entry_idx]);
+                                *field = resolved;
+                            }
+                            // Only the first matching relocation applies (should be at most one per field)
+                            break;
                         }
-                        // Only the first matching relocation applies (should be at most one per field)
-                        break;
                     }
                 }
             }
@@ -1271,22 +1276,22 @@ impl InputObject {
         }
 
         // Check for duplicate range_start (one row per function).
-        // Some object files (e.g., FoodTruckKit.o) contain multiple entries
-        // for the same function; we deduplicate by keeping the first entry
-        // for each range_start after sorting.
         let mut sorted = self.compact_unwind.clone();
         sorted.sort_by_key(|e| e.range_start);
-        let mut deduped: Vec<pgr_format::CompactUnwindEntry> = Vec::new();
-        for e in sorted {
-            if deduped
-                .last()
-                .map(|last: &pgr_format::CompactUnwindEntry| last.range_start)
-                != Some(e.range_start)
-            {
-                deduped.push(e);
+        for w in sorted.windows(2) {
+            if w[0].range_start == w[1].range_start {
+                return Err(LinkError::Parse {
+                    file: self.name.clone(),
+                    message: format!(
+                        "compact-unwind rows {:#x} and {:#x} both name function {:#x} — the table \
+                         must carry one row per function",
+                        w[0].range_start, w[1].range_start, w[0].range_start
+                    ),
+                });
             }
         }
-        self.compact_unwind = deduped;
+        // Replace with sorted (normalized) entries.
+        self.compact_unwind = sorted;
         Ok(())
     }
 
@@ -1340,6 +1345,12 @@ impl InputObject {
                     target: t2,
                     pcrel: r2.pcrel(),
                     length_log2: r2.length_log2(),
+                    addend: 0,
+                    sym_idx: if r2.is_extern() {
+                        Some(r2.symbolnum() as usize)
+                    } else {
+                        None
+                    },
                 });
                 Ok(2)
             }
@@ -1367,6 +1378,12 @@ impl InputObject {
                     target: subtrahend,
                     pcrel: false,
                     length_log2: r2.length_log2(),
+                    addend: 0,
+                    sym_idx: if r.is_extern() {
+                        Some(r.symbolnum() as usize)
+                    } else {
+                        None
+                    },
                 });
                 Ok(2)
             }
@@ -1383,12 +1400,34 @@ impl InputObject {
                     )));
                 }
                 let target = self.reloc_target(r, &fail)?;
+                // Read the addend from the section data at the relocation offset.
+                // ARM64_RELOC_UNSIGNED relocates an 8-byte pointer; the addend
+                // is the 8-byte value at the relocation site in the section data.
+                let section_data_start = self.sections[si].data.start as usize;
+                let reloc_offset = r.r_address as usize;
+                let addend_bytes = self
+                    .bytes
+                    .get(section_data_start + reloc_offset..section_data_start + reloc_offset + 8)
+                    .and_then(|b| <[u8; 8]>::try_from(b).ok())
+                    .ok_or_else(|| {
+                        fail(format!(
+                            "UNSIGNED relocation addend at {:#x} leaves the object's bytes",
+                            section_data_start + reloc_offset
+                        ))
+                    })?;
+                let addend = i64::from_le_bytes(addend_bytes);
                 decoded.push(DecodedReloc {
                     offset: r.r_address,
                     kind: RelocKind::Unsigned,
                     target,
                     pcrel: false,
                     length_log2: r.length_log2(),
+                    addend,
+                    sym_idx: if r.is_extern() {
+                        Some(r.symbolnum() as usize)
+                    } else {
+                        None
+                    },
                 });
                 Ok(1)
             }
@@ -1400,6 +1439,12 @@ impl InputObject {
                     target,
                     pcrel: true,
                     length_log2: r.length_log2(),
+                    addend: 0,
+                    sym_idx: if r.is_extern() {
+                        Some(r.symbolnum() as usize)
+                    } else {
+                        None
+                    },
                 });
                 Ok(1)
             }
@@ -1419,6 +1464,12 @@ impl InputObject {
                     target,
                     pcrel: r.pcrel(),
                     length_log2: r.length_log2(),
+                    addend: 0,
+                    sym_idx: if r.is_extern() {
+                        Some(r.symbolnum() as usize)
+                    } else {
+                        None
+                    },
                 });
                 Ok(1)
             }
@@ -1438,6 +1489,12 @@ impl InputObject {
                     target,
                     pcrel: r.pcrel(),
                     length_log2: r.length_log2(),
+                    addend: 0,
+                    sym_idx: if r.is_extern() {
+                        Some(r.symbolnum() as usize)
+                    } else {
+                        None
+                    },
                 });
                 Ok(1)
             }
@@ -1449,6 +1506,12 @@ impl InputObject {
                     target,
                     pcrel: r.pcrel(),
                     length_log2: r.length_log2(),
+                    addend: 0,
+                    sym_idx: if r.is_extern() {
+                        Some(r.symbolnum() as usize)
+                    } else {
+                        None
+                    },
                 });
                 Ok(1)
             }
@@ -1469,6 +1532,12 @@ impl InputObject {
                     target,
                     pcrel: r.pcrel(),
                     length_log2: r.length_log2(),
+                    addend: 0,
+                    sym_idx: if r.is_extern() {
+                        Some(r.symbolnum() as usize)
+                    } else {
+                        None
+                    },
                 });
                 Ok(1)
             }
@@ -1517,12 +1586,32 @@ impl InputObject {
                     )));
                 }
                 let target = self.reloc_target(r, &fail)?;
+                // Read the addend from the section data at the relocation offset.
+                let section_data_start = self.sections[si].data.start as usize;
+                let reloc_offset = r.r_address as usize;
+                let addend_bytes = self
+                    .bytes
+                    .get(section_data_start + reloc_offset..section_data_start + reloc_offset + 8)
+                    .and_then(|b| <[u8; 8]>::try_from(b).ok())
+                    .ok_or_else(|| {
+                        fail(format!(
+                            "UNSIGNED relocation addend at {:#x} leaves the object's bytes",
+                            section_data_start + reloc_offset
+                        ))
+                    })?;
+                let addend = i64::from_le_bytes(addend_bytes);
                 decoded.push(DecodedReloc {
                     offset: r.r_address,
                     kind: RelocKind::Unsigned,
                     target,
                     pcrel: false,
                     length_log2: r.length_log2(),
+                    addend,
+                    sym_idx: if r.is_extern() {
+                        Some(r.symbolnum() as usize)
+                    } else {
+                        None
+                    },
                 });
                 Ok(1)
             }
@@ -1558,6 +1647,12 @@ impl InputObject {
                     target: subtrahend,
                     pcrel: false,
                     length_log2: r2.length_log2(),
+                    addend: 0,
+                    sym_idx: if r.is_extern() {
+                        Some(r.symbolnum() as usize)
+                    } else {
+                        None
+                    },
                 });
                 Ok(2)
             }
@@ -1577,6 +1672,12 @@ impl InputObject {
                     target,
                     pcrel: true,
                     length_log2: r.length_log2(),
+                    addend: 0,
+                    sym_idx: if r.is_extern() {
+                        Some(r.symbolnum() as usize)
+                    } else {
+                        None
+                    },
                 });
                 Ok(1)
             }
@@ -1589,6 +1690,12 @@ impl InputObject {
                     target,
                     pcrel: r.pcrel(),
                     length_log2: r.length_log2(),
+                    addend: 0,
+                    sym_idx: if r.is_extern() {
+                        Some(r.symbolnum() as usize)
+                    } else {
+                        None
+                    },
                 });
                 Ok(1)
             }
@@ -1604,6 +1711,12 @@ impl InputObject {
                     target,
                     pcrel: r.pcrel(),
                     length_log2: r.length_log2(),
+                    addend: 0,
+                    sym_idx: if r.is_extern() {
+                        Some(r.symbolnum() as usize)
+                    } else {
+                        None
+                    },
                 });
                 Ok(1)
             }
@@ -1616,6 +1729,12 @@ impl InputObject {
                     target,
                     pcrel: r.pcrel(),
                     length_log2: r.length_log2(),
+                    addend: 0,
+                    sym_idx: if r.is_extern() {
+                        Some(r.symbolnum() as usize)
+                    } else {
+                        None
+                    },
                 });
                 Ok(1)
             }
