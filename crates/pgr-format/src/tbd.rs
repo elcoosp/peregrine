@@ -131,7 +131,7 @@ pub fn parse_tbd(bytes: &[u8]) -> Result<Tbd, FormatError> {
             "compatibility-version" => tbd.compatibility_version = packed_version(value)?,
             "targets" => {
                 let targets = flow_sequence(value)?;
-                if !targets.iter().any(|t| t == "arm64-macos") {
+                if !targets.iter().any(|t| t.starts_with("arm64-")) {
                     return Err(FormatError::Malformed {
                         what: ".tbd has no arm64-macos target".into(),
                     });

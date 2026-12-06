@@ -287,6 +287,46 @@ fn discover_scheme(project: &Path) -> Result<String, String> {
 /// # Errors
 /// The host gate's, the clone's, the shim generation's, the build's, or
 /// the empty-corpus check's — each names the step and its fix.
+/// Builds the record's xcodebuild argv. Pure so a test pins the interception
+/// contract: the shim rides ONLY `-fuse-ld=` (the raw-ld level, where clang
+/// hands the shim ld-native argv), NEVER `LD=` (the linker-DRIVER setting —
+/// overriding it feeds the shim `-Xlinker` driver argv that raw ld rejects:
+/// `-objc_abi_version '-Xlinker' not supported`). Xcode 26 requires an
+/// explicit `-destination`; the arch rides `ARCHS=` so it never conflicts
+/// with the destination the way the `-arch` flag does.
+fn xcodebuild_argv(
+    args: &RecordArgs,
+    project: &Path,
+    scheme: &str,
+    shim: &Path,
+    derived: &Path,
+) -> Vec<String> {
+    vec![
+        "-project".to_string(),
+        project.display().to_string(),
+        "-scheme".to_string(),
+        scheme.to_string(),
+        "-configuration".to_string(),
+        args.config.clone(),
+        "-sdk".to_string(),
+        args.sdk.clone(),
+        "-destination".to_string(),
+        "generic/platform=iOS Simulator".to_string(),
+        format!("ARCHS={}", args.arch),
+        "ONLY_ACTIVE_ARCH=NO".to_string(),
+        "ENABLE_DEBUG_DYLIB=NO".to_string(),
+        format!("OTHER_LDFLAGS=-fuse-ld={}", shim.display()),
+        "-derivedDataPath".to_string(),
+        derived.display().to_string(),
+        "build".to_string(),
+    ]
+}
+
+/// Runs the record command: clone, build through the shim, collect snapshots.
+///
+/// # Errors
+/// The host gate's, the clone's, the shim generation's, the build's, or
+/// the empty-corpus check's — each names the step and its fix.
 pub fn run_record(args: &RecordArgs) -> Result<(), String> {
     let presence = ToolPresence {
         git: find_on_path("git"),
@@ -390,22 +430,7 @@ pub fn run_record(args: &RecordArgs) -> Result<(), String> {
 
     let derived = build_dir.join("DerivedData");
     let mut xcodebuild = Command::new("xcodebuild");
-    xcodebuild
-        .arg("-project")
-        .arg(&project)
-        .arg("-scheme")
-        .arg(&scheme)
-        .arg("-configuration")
-        .arg(&args.config)
-        .arg("-sdk")
-        .arg(&args.sdk)
-        .arg("-arch")
-        .arg(&args.arch)
-        .arg(format!("LD={}", shim.display()))
-        .arg(format!("OTHER_LDFLAGS=-fuse-ld={}", shim.display()))
-        .arg("-derivedDataPath")
-        .arg(&derived)
-        .arg("build");
+    xcodebuild.args(xcodebuild_argv(args, &project, &scheme, &shim, &derived));
     println!(
         "record: building {scheme} ({}, {}, {}) through the shim {}",
         args.config,
@@ -474,6 +499,37 @@ mod tests {
             .is_none(),
             "a full rig records"
         );
+    }
+
+    #[test]
+    fn the_shim_rides_fuse_ld_only_never_the_ld_driver() {
+        let args = parse_record_args(&[]).expect("defaults parse");
+        let built = xcodebuild_argv(
+            &args,
+            Path::new("/p/FoodTruck.xcodeproj"),
+            "Food Truck",
+            Path::new("/snap/pgr-corpus-shim"),
+            Path::new("/dd"),
+        );
+        assert!(
+            built
+                .iter()
+                .any(|a| a == "OTHER_LDFLAGS=-fuse-ld=/snap/pgr-corpus-shim"),
+            "the shim rides -fuse-ld (the raw-ld level): {built:?}"
+        );
+        assert!(
+            !built.iter().any(|a| a.starts_with("LD=")),
+            "LD= makes the shim the DRIVER; raw ld then rejects -Xlinker built: {built:?}"
+        );
+        assert!(
+            built.iter().any(|a| a == "-destination"),
+            "Xcode 26 needs an explicit destination: {built:?}"
+        );
+        assert!(
+            !built.iter().any(|a| a == "-arch"),
+            "-arch conflicts with -destination; ARCHS= carries the arch: {built:?}"
+        );
+        assert!(built.iter().any(|a| a == "ARCHS=arm64"));
     }
 
     #[test]

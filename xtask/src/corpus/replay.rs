@@ -250,6 +250,27 @@ pub fn parse_replay_args(args: &[String]) -> Result<ReplayArgs, String> {
 /// # Errors
 /// The snapshot read's refusal, the materialization's, the cwd's, or
 /// the summary's (any failed link or gate verdict).
+/// Makes a path absolute against THIS process's cwd. The replayed link runs
+/// in the RECORDED cwd, so any relative path handed to the child (materialized
+/// inputs, the -o output, a slashed linker binary) would resolve against that
+/// cwd and miss — the -filelist ENOENT bug.
+///
+/// # Errors
+/// If the current directory cannot be read.
+fn child_path(path: &Path) -> Result<PathBuf, String> {
+    if path.is_absolute() {
+        Ok(path.to_path_buf())
+    } else {
+        Ok(std::env::current_dir()
+            .map_err(|e| format!("reading the cwd: {e}"))?
+            .join(path))
+    }
+}
+
+/// Runs the replay command.
+///
+/// # Errors
+/// If replay fails.
 pub fn run_replay(args: &ReplayArgs) -> Result<(), String> {
     let snapshots = list_snapshots(&args.dir).map_err(|e| e.to_string())?;
     if snapshots.is_empty() {
@@ -272,6 +293,12 @@ pub fn run_replay(args: &ReplayArgs) -> Result<(), String> {
         .out
         .clone()
         .unwrap_or_else(|| args.dir.join("replay").join(args.linker.name()));
+    let out = child_path(&out)?;
+    let linker_bin = if linker_bin.is_relative() && linker_bin.components().count() > 1 {
+        child_path(&linker_bin)?
+    } else {
+        linker_bin
+    };
     let original_cwd = std::env::current_dir().map_err(|e| format!("reading the cwd: {e}"))?;
 
     let mut linked = 0usize;
@@ -309,6 +336,12 @@ pub fn run_replay(args: &ReplayArgs) -> Result<(), String> {
         let bytes = std::fs::metadata(&output_path).map_or(0, |m| m.len());
         if status.success() && bytes > 0 {
             linked += 1;
+            // Ad-hoc sign so the reproduced Mach-O rides codesign --verify on
+            // the rig (ld itself emits an unsigned object/binary).
+            let _ = std::process::Command::new("codesign")
+                .args(["-s", "-", "--force"])
+                .arg(&output_path)
+                .status();
             outputs.push(output_path);
             println!(
                 "replay: link-{:04} {} exit 0, {bytes} bytes -> {}",
@@ -401,6 +434,21 @@ mod tests {
         assert!(
             reason.contains("--no-codesign"),
             "the skip names the flag: {reason}"
+        );
+    }
+
+    #[test]
+    fn child_paths_are_absolute_so_the_recorded_cwd_cannot_break_them() {
+        let rel = Path::new("tests/corpus/foodtruck/replay/ld/inputs/x");
+        let abs = child_path(rel).expect("cwd readable");
+        assert!(
+            abs.is_absolute(),
+            "materialized inputs must be absolute: {abs:?}"
+        );
+        assert!(abs.ends_with(rel));
+        assert_eq!(
+            child_path(Path::new("/already/abs")).unwrap(),
+            Path::new("/already/abs")
         );
     }
 

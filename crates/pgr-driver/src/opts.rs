@@ -55,7 +55,7 @@ pub enum OrderSpec {
 pub(crate) fn platform_const(name: &str) -> Option<u32> {
     match name {
         "macos" => Some(PLATFORM_MACOS),
-        "ios" => Some(PLATFORM_IOS),
+        "ios" | "ios-simulator" => Some(PLATFORM_IOS),
         "tvos" => Some(PLATFORM_TVOS),
         "watchos" => Some(PLATFORM_WATCHOS),
         "visionos" => Some(PLATFORM_VISIONOS),
@@ -1960,7 +1960,13 @@ fn effective_dirs(dirs: &[String], roots: &[String], defaults: &[&str]) -> Vec<S
         }
     };
     for d in dirs {
-        push_all(&mut out, d);
+        // Absolute user-supplied search paths are NOT reshaped by
+        // -syslibroot (ld64 uses them verbatim); only relative ones are.
+        if d.starts_with('/') {
+            out.push(d.clone());
+        } else {
+            push_all(&mut out, d);
+        }
     }
     for d in defaults {
         push_all(&mut out, d);
@@ -1975,6 +1981,18 @@ fn apply_flag(
     args: &[std::ffi::OsString],
     i: &mut usize,
 ) -> Result<(), OptsError> {
+    if let Some(rest) = arg.strip_prefix("-L") {
+        if !rest.is_empty() {
+            opts.lib_dirs.push(rest.to_string());
+            return Ok(());
+        }
+    }
+    if let Some(rest) = arg.strip_prefix("-F") {
+        if !rest.is_empty() {
+            opts.framework_dirs.push(rest.to_string());
+            return Ok(());
+        }
+    }
     match arg {
         "-arch" => {
             let v = next_value(args, i, arg)?;
@@ -2063,8 +2081,13 @@ fn apply_flag(
             }
             opts.segalign = n;
         }
-        "-static" => {
-            // The M1 default; accepted for ld64 compatibility.
+        "-static"
+        | "-dynamic"
+        | "-reproducible"
+        | "-no_warn_duplicate_libraries"
+        | "-no_adhoc_codesign" => {
+            // ld64 compatibility: both select the default (dynamic) final-image
+            // mode, which peregrine already implements.
         }
         "-fixup_chains" => opts.config.fixup_chains = true,
         "-no_fixup_chains" => opts.config.fixup_chains = false,
@@ -2679,6 +2702,12 @@ fn apply_flag(
         // static reference seeds the fixpoint). The decision rides the
         // config: the pull reads it in Pass 0's fixpoint, never a parse
         // blindfold.
+        "-O0" | "-O1" | "-O2" | "-O3" | "-Os" | "-Oz" | "-Ofast" | "-O" => {
+            // Optimization level is a codegen hint peregrine does not act on.
+        }
+        "-mllvm" | "-objc_abi_version" | "-add_ast_path" | "-lto_library" => {
+            let _ = next_value(args, i, arg)?;
+        }
         "-ObjC" => opts.config.objc = true,
         "-filelist" => {
             let v = next_value(args, i, arg)?;
@@ -3416,7 +3445,11 @@ fn apply_flag(
             flag: arg.into(),
             hint: "handled by the CLI shell before parsing".into(),
         })?,
-        _ if arg.starts_with("-l") && arg.len() > 2 && !arg.starts_with("-lazy") => {
+        _ if arg.starts_with("-l")
+            && arg.len() > 2
+            && !arg.starts_with("-lazy")
+            && arg != "-lto_library" =>
+        {
             // Attached library form: -lSystem, -lfoo.
             opts.libs.push(arg[2..].to_string());
         }

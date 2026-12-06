@@ -468,6 +468,18 @@ fn capture_input(
     }
 }
 
+/// Whether an argv token is a dyld runtime search-path placeholder rather
+/// than an `@response` file. `@rpath/`, `@loader_path/`, `@executable_path/`
+/// name install-name/reexport references the linker resolves through its
+/// `-rpath` search paths at link time — not transient files to copy. The
+/// capture must pass them through verbatim (Xcode 26's `ENABLE_DEBUG_DYLIB`
+/// links reference `@rpath/<Target>.debug.dylib` this way).
+fn is_dyld_placeholder(token: &str) -> bool {
+    token.starts_with("@rpath/")
+        || token.starts_with("@loader_path/")
+        || token.starts_with("@executable_path/")
+}
+
 /// Scans the argv for the transient inputs the schema captures: every
 /// `@response` token and every `-filelist <token>` pair.
 fn scan_transient_inputs(
@@ -481,7 +493,7 @@ fn scan_transient_inputs(
     while i < argv.len() {
         let token = &argv[i];
         if let Some(path) = token.strip_prefix('@') {
-            if !path.is_empty() {
+            if !path.is_empty() && !is_dyld_placeholder(token) {
                 response_files.push(capture_input(
                     snap_dir,
                     index,
@@ -797,5 +809,28 @@ mod tests {
             err.to_string().contains("escapes"),
             "the refusal names the escape: {err}"
         );
+    }
+
+    #[test]
+    fn dyld_placeholders_are_not_response_files() {
+        let dir = std::env::temp_dir().join(format!("pgr-dyld-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("scratch dir");
+        let argv = vec![
+            "-o".to_string(),
+            "app".to_string(),
+            "@rpath/Widgets.debug.dylib".to_string(),
+            "@loader_path/Foo.dylib".to_string(),
+            "@executable_path/Bar.dylib".to_string(),
+            "@real-response.args".to_string(),
+        ];
+        let (responses, filelists) = scan_transient_inputs(&dir, 0, &argv);
+        assert!(
+            responses.iter().all(|c| !c.reference.starts_with("@rpath/")
+                && !c.reference.starts_with("@loader_path/")
+                && !c.reference.starts_with("@executable_path/")),
+            "dyld placeholders must NOT be captured as response files: {responses:?}"
+        );
+        assert_eq!(filelists.len(), 0);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
