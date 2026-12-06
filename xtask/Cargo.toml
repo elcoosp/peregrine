@@ -44,6 +44,19 @@ pgr-verify = { workspace = true }
 # installs — the wall lane's binary never records (its walls stay the
 # plain allocator's; the seat's bookkeeping would ride them).
 dhat = { workspace = true }
+# The corpus rig's typed refusals (the snapshot schema's, the JSON
+# reader's) — the house error convention, the fix riding the message.
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# The corpus rig's bench (the snapshot write/read round trip and the
+# replay argv reconstruction prices) rides the workspace harness.
+criterion = { workspace = true }
+
+# The corpus rig's bench — macro-free entry, the workspace convention.
+[[bench]]
+name = "corpus_rig"
+harness = false
 
 [lints]
 workspace = true
