@@ -51,6 +51,9 @@ pub struct Tbd {
     pub exports: Vec<TbdSymbol>,
     /// `re-exports` install names (M3 consumes them; parsed and carried).
     pub re_exports: Vec<String>,
+    /// `reexported-libraries` install names (whole libraries re-exported through
+    /// this one; parsed and carried so the driver can follow them).
+    pub reexported_libraries: Vec<String>,
     /// `undefineds` symbol names (dyld resolves them at launch; unused at M2).
     pub undefineds: Vec<String>,
 }
@@ -163,110 +166,169 @@ pub fn parse_tbd(bytes: &[u8]) -> Result<Tbd, FormatError> {
     let doc = join_flow_sequences(doc);
     let mut lines = Lines::new(&doc);
 
-    // Document marker: v4 uses `--- !tapi-tbd`, v3 uses
-    // `--- !tbd-tbd-version-3.0` (some tools also write v4 without a tag —
-    // accept a bare `---` and let `tbd-version` decide).
+    // Apple SDK .tbd files can contain multiple `--- !tapi-tbd` documents
+    // (one per target/architecture slice). Parse every document and merge
+    // their export surfaces. A single-document file still works unchanged.
+    let mut merged = Tbd::default();
     let mut version: Option<u8> = None;
-    let marker = lines.next_marker()?;
-    match marker.strip_prefix("---").unwrap_or("").trim() {
-        "!tapi-tbd" => version = Some(4),
-        "!tbd-tbd-version-3.0" => version = Some(3),
-        "" => {}
-        other => {
-            return Err(FormatError::Malformed {
-                what: format!("unknown .tbd document tag {other:?}"),
-            });
-        }
-    }
+    let mut first_doc = true;
 
-    let mut tbd = Tbd::default();
-    let mut exports: Option<Vec<TbdSymbol>> = None;
-    while let Some(line) = lines.next_line()? {
-        let content = content_of(line);
-        // Document marker (--- or --- !tapi-tbd) ends the top-level document.
-        if content.trim_start().starts_with("---") {
-            break;
-        }
-        if content == "..." {
-            break;
-        }
-        let (key, value) = parse_key_value(content)?;
-        match key {
-            "tbd-version" => {
-                let v = scalar_u64(value)?;
-                if v != 3 && v != 4 {
-                    return Err(FormatError::Malformed {
-                        what: format!("unsupported tbd-version {v}"),
-                    });
-                }
-                version = Some(u8::try_from(v).unwrap_or(0));
-            }
-            "install-name" => tbd.install_name = scalar_string(value)?.to_string(),
-            "current-version" => tbd.current_version = packed_version(value)?,
-            "compatibility-version" => tbd.compatibility_version = packed_version(value)?,
-            "targets" => {
-                let targets = flow_sequence(value)?;
-                if !targets.iter().any(|t| t.starts_with("arm64-")) {
-                    return Err(FormatError::Malformed {
-                        what: ".tbd has no arm64-macos target".into(),
-                    });
-                }
-            }
-            "flags" => {
-                let _ = flow_sequence(value)?;
-            }
-            "parent-umbrella" | "objc-constraint" | "swift-abi-version" | "platforms" => {
-                let _ = scalar_string(value)?;
-            }
-            "reexported-libraries" => {
-                let _ = block_groups(&mut lines, value)?;
-            }
-            "uuids" => {
-                // v3: `- target: uuid` lines; parsed and ignored.
-                let _ = block_groups(&mut lines, value)?;
-            }
-            "exports" | "re-exports" | "undefineds" => {
-                let groups = block_groups(&mut lines, value)?;
-                match key {
-                    "re-exports" => {
-                        for g in groups {
-                            tbd.re_exports
-                                .extend(g.symbols.into_iter().map(|(name, _)| name));
-                        }
-                    }
-                    "undefineds" => {
-                        for g in groups {
-                            tbd.undefineds
-                                .extend(g.symbols.into_iter().map(|(name, _)| name));
-                        }
-                    }
-                    _ => {
-                        exports = Some(
-                            groups
-                                .into_iter()
-                                .flat_map(|g| g.symbols)
-                                .map(|(name, weak)| TbdSymbol { name, weak })
-                                .collect(),
-                        );
-                    }
-                }
-            }
+    loop {
+        // Document marker: v4 uses `--- !tapi-tbd`, v3 uses
+        // `--- !tbd-tbd-version-3.0` (some tools also write v4 without a tag —
+        // accept a bare `---` and let `tbd-version` decide).
+        let marker = lines.next_marker()?;
+        match marker.strip_prefix("---").unwrap_or("").trim() {
+            "!tapi-tbd" => version = Some(4),
+            "!tbd-tbd-version-3.0" => version = Some(3),
+            "" => {}
             other => {
                 return Err(FormatError::Malformed {
-                    what: format!("unknown .tbd key {other:?}"),
+                    what: format!("unknown .tbd document tag {other:?}"),
                 });
             }
         }
+
+        let mut tbd = Tbd::default();
+        let mut exports: Option<Vec<TbdSymbol>> = None;
+        while let Some(line) = lines.next_line()? {
+            let content = content_of(line);
+            // Document marker (--- or --- !tapi-tbd) ends this document;
+            // peek it back so the outer loop can start the next one.
+            if content.trim_start().starts_with("---") {
+                lines.peeked = Some(line);
+                break;
+            }
+            if content == "..." {
+                break;
+            }
+            let (key, value) = parse_key_value(content)?;
+            match key {
+                "tbd-version" => {
+                    let v = scalar_u64(value)?;
+                    if v != 3 && v != 4 {
+                        return Err(FormatError::Malformed {
+                            what: format!("unsupported tbd-version {v}"),
+                        });
+                    }
+                    version = Some(u8::try_from(v).unwrap_or(0));
+                }
+                "install-name" => {
+                    if first_doc || tbd.install_name.is_empty() {
+                        tbd.install_name = scalar_string(value)?.to_string();
+                    }
+                }
+                "current-version" => tbd.current_version = packed_version(value)?,
+                "compatibility-version" => tbd.compatibility_version = packed_version(value)?,
+                "targets" => {
+                    let targets = flow_sequence(value)?;
+                    if !targets.iter().any(|t| t.starts_with("arm64-")) {
+                        return Err(FormatError::Malformed {
+                            what: ".tbd has no arm64-macos target".into(),
+                        });
+                    }
+                }
+                "flags" => {
+                    let _ = flow_sequence(value)?;
+                }
+                "parent-umbrella" | "objc-constraint" | "swift-abi-version" | "platforms" | "allowable-clients" => {
+                    if value.is_empty() {
+                        // Block construct following (e.g. parent-umbrella with
+                        // targets/umbrella) — consume and discard, not needed at M2.
+                        while let Some(line) = lines.next_line()? {
+                            let content = content_of(line);
+                            if content == "..." || content.trim_start().starts_with("---") {
+                                lines.peeked = Some(line);
+                                break;
+                            }
+                            if indent_of(line) == 0 {
+                                lines.peeked = Some(line);
+                                break;
+                            }
+                        }
+                    } else {
+                        let _ = scalar_string(value)?;
+                    }
+                }
+                "reexported-libraries" => {
+                    for lib in reexported_library_groups(&mut lines)? {
+                        tbd.reexported_libraries.push(lib);
+                    }
+                }
+                "uuids" => {
+                    // v3: `- target: uuid` lines; parsed and ignored.
+                    let _ = block_groups(&mut lines, value)?;
+                }
+                "exports" | "re-exports" | "reexports" | "undefineds" => {
+                    let groups = block_groups(&mut lines, value)?;
+                    match key {
+                        "re-exports" | "reexports" => {
+                            for g in groups {
+                                tbd.re_exports
+                                    .extend(g.symbols.into_iter().map(|(name, _)| name));
+                            }
+                        }
+                        "undefineds" => {
+                            for g in groups {
+                                tbd.undefineds
+                                    .extend(g.symbols.into_iter().map(|(name, _)| name));
+                            }
+                        }
+                        _ => {
+                            exports = Some(
+                                groups
+                                    .into_iter()
+                                    .flat_map(|g| g.symbols)
+                                    .map(|(name, weak)| TbdSymbol { name, weak })
+                                    .collect(),
+                            );
+                        }
+                    }
+                }
+                other => {
+                    return Err(FormatError::Malformed {
+                        what: format!("unknown .tbd key {other:?}"),
+                    });
+                }
+            }
+        }
+
+        tbd.exports = dedup_exports(exports.unwrap_or_default());
+
+        // Merge this document into the accumulated result.
+        if first_doc {
+            merged = tbd;
+            first_doc = false;
+        } else {
+            merged.exports.extend(tbd.exports);
+            merged.re_exports.extend(tbd.re_exports);
+            merged
+                .reexported_libraries
+                .extend(tbd.reexported_libraries);
+            merged.undefineds.extend(tbd.undefineds);
+            if merged.install_name.is_empty() && !tbd.install_name.is_empty() {
+                merged.install_name = tbd.install_name;
+            }
+        }
+
+        // If we peeked a `---` marker, more documents follow. Otherwise we're done.
+        if lines.peeked.is_none() {
+            break;
+        }
     }
 
-    if tbd.install_name.is_empty() {
+    if merged.install_name.is_empty() {
         return Err(FormatError::Malformed {
             what: ".tbd has no install-name".into(),
         });
     }
-    tbd.tbd_version = version.unwrap_or(4);
-    tbd.exports = dedup_exports(exports.unwrap_or_default());
-    Ok(tbd)
+    merged.tbd_version = version.unwrap_or(4);
+    merged.exports = dedup_exports(merged.exports);
+    merged.re_exports.sort_unstable();
+    merged.re_exports.dedup();
+    merged.reexported_libraries.sort_unstable();
+    merged.reexported_libraries.dedup();
+    Ok(merged)
 }
 
 /// Exported-symbol groups collected from an `exports:`/`re-exports:`
@@ -543,7 +605,8 @@ fn block_groups(lines: &mut Lines<'_>, _intro: &str) -> Result<Vec<SymbolGroup>,
                         | "re-exports"
                         | "weak-re-exports"
                         | "symbols-unrestricted"
-                        | "libraries" => {
+                        | "libraries"
+                        | "objc-eh-types" => {
                             // Parsed for completeness, unused at M2.
                             let _ = flow_sequence(v)?;
                         }
@@ -563,6 +626,64 @@ fn block_groups(lines: &mut Lines<'_>, _intro: &str) -> Result<Vec<SymbolGroup>,
         }
     }
     Ok(groups)
+}
+
+/// Parses `reexported-libraries` groups and returns the library install names.
+/// Each group has `- targets: [...]` followed by `libraries: [...]`.
+fn reexported_library_groups(lines: &mut Lines<'_>) -> Result<Vec<String>, FormatError> {
+    let mut libraries: Vec<String> = Vec::new();
+    let mut base_indent = usize::MAX;
+    while let Some(line) = lines.next_line()? {
+        let content = content_of(line);
+        if content == "..." {
+            lines.peeked = Some(line);
+            break;
+        }
+        if content.trim_start().starts_with("---") {
+            lines.peeked = Some(line);
+            break;
+        }
+        let ind = indent_of(line);
+        let stripped = content.trim_start();
+        if base_indent != usize::MAX && ind <= base_indent && !stripped.starts_with('-') {
+            lines.peeked = Some(line);
+            break;
+        }
+        if base_indent == usize::MAX {
+            if !stripped.starts_with('-') {
+                lines.peeked = Some(line);
+                break;
+            }
+            base_indent = ind;
+        }
+        let rest = stripped[1..].trim_start();
+        let (key, value) = parse_key_value(rest)?;
+        match key {
+            "targets" => {
+                let _ = flow_sequence(value)?;
+                let group_indent = ind;
+                while let Some(line) = lines.next_line()? {
+                    let content = content_of(line);
+                    if indent_of(line) <= group_indent {
+                        lines.peeked = Some(line);
+                        break;
+                    }
+                    let (k, v) = parse_key_value(content)?;
+                    if k == "libraries" {
+                        for lib in flow_sequence(v)? {
+                            libraries.push(lib);
+                        }
+                    }
+                }
+            }
+            other => {
+                return Err(FormatError::Malformed {
+                    what: format!("unknown .tbd reexported-libraries group key {other:?}"),
+                });
+            }
+        }
+    }
+    Ok(libraries)
 }
 
 /// Sorts and deduplicates export symbols by name, keeping weak flags.
