@@ -703,8 +703,8 @@ fn universal_family_slice(
 ///
 /// # Errors
 /// [`DriverError::Tbd`] on parse failures, [`DriverError::Io`] on reads.
-pub fn tbd_to_dylib(path: &str, bytes: &[u8], weak: bool) -> Result<Dylib, DriverError> {
-    tbd_to_dylib_cached(path, bytes, weak, None)
+pub fn tbd_to_dylib(path: &str, bytes: &[u8], weak: bool, syslibroots: &[String]) -> Result<Dylib, DriverError> {
+    tbd_to_dylib_cached(path, bytes, weak, None, syslibroots)
 }
 
 /// The M6 frozen-`.tbd` path (Stage A): the YAML parse is cached under the
@@ -718,6 +718,7 @@ pub fn tbd_to_dylib_cached(
     bytes: &[u8],
     weak: bool,
     cache: Option<&pgr_core::cache::PoiCache>,
+    syslibroots: &[String],
 ) -> Result<Dylib, DriverError> {
     if let Some(cache) = cache {
         let key = pgr_core::cache::PoiCache::content_key(bytes, false);
@@ -731,15 +732,56 @@ pub fn tbd_to_dylib_cached(
         path: path.to_string(),
         source: e,
     })?;
+    let mut all_exports: Vec<Vec<u8>> = tbd
+        .exports
+        .iter()
+        .map(|s| s.name.clone().into_bytes())
+        .collect();
+    // M6 symbol-level re-exports (`re-exports:`/`reexports:` in the stub):
+    // symbols re-exported from another library are available through this one.
+    all_exports.extend(tbd.re_exports.iter().map(|s| s.as_bytes().to_vec()));
+    // M6 library-level re-exports (`reexported-libraries:` in the stub):
+    // follow each re-exported library's .tbd stub and merge its exports.
+    for lib_path in &tbd.reexported_libraries {
+        let mut tried: Vec<String> = Vec::new();
+        tried.push(format!("{lib_path}.tbd"));
+        for root in syslibroots {
+            tried.push(format!("{root}{lib_path}.tbd"));
+        }
+        if Path::new(lib_path)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("dylib"))
+        {
+            tried.push(lib_path.replacen(".dylib", ".tbd", 1));
+            for root in syslibroots {
+                tried.push(format!("{root}{}", lib_path.replacen(".dylib", ".tbd", 1)));
+            }
+        }
+        for tbd_path in &tried {
+            if let Ok(lib_bytes) = std::fs::read(tbd_path) {
+                if let Ok(lib_tbd) = pgr_format::parse_tbd(&lib_bytes) {
+                    all_exports.extend(
+                        lib_tbd
+                            .exports
+                            .iter()
+                            .map(|s| s.name.clone().into_bytes()),
+                    );
+                    all_exports.extend(
+                        lib_tbd
+                            .re_exports
+                            .iter()
+                            .map(|s| s.as_bytes().to_vec()),
+                    );
+                }
+                break;
+            }
+        }
+    }
     let dylib = Dylib {
         install_name: tbd.install_name,
         current_version: tbd.current_version,
         compatibility_version: tbd.compatibility_version,
-        exports: tbd
-            .exports
-            .into_iter()
-            .map(|s| s.name.into_bytes())
-            .collect(),
+        exports: all_exports,
         weak,
         reexport: false,
         needed: false,
@@ -2255,7 +2297,7 @@ fn prepare_link(opts: &opts::Options) -> Result<(PreparedLink, Option<PoiCache>)
             // M106: a `-needed-l` basename carries the needed mark (the
             // `-l` search is shared, the mark is per name). M110: a
             // `-hidden-l` basename carries the hidden mark the same way.
-            let mut dylib = tbd_to_dylib_cached(&path, &bytes, false, cache.as_ref())?;
+            let mut dylib = tbd_to_dylib_cached(&path, &bytes, false, cache.as_ref(), &opts.syslibroots)?;
             dylib.needed = opts.needed_libs.iter().any(|n| n == name);
             dylib.hidden = opts.hidden_libs.iter().any(|n| n == name);
             dylibs.push(dylib);
@@ -2352,7 +2394,7 @@ fn prepare_link(opts: &opts::Options) -> Result<(PreparedLink, Option<PoiCache>)
             None => bytes,
         };
         let mut dylib = if looks_like_tbd(&bytes) {
-            tbd_to_dylib_cached(&path, &bytes, kind == DylibKind::Weak, cache.as_ref())?
+            tbd_to_dylib_cached(&path, &bytes, kind == DylibKind::Weak, cache.as_ref(), &opts.syslibroots)?
         } else if pgr_format::MachHeader64::parse(&bytes)
             .is_ok_and(|h| h.filetype == pgr_format::consts::MH_DYLIB)
         {
@@ -2806,7 +2848,7 @@ fn map_input_bytes(
     };
     if looks_like_tbd(&bytes) {
         let weak = opts_index.is_some_and(|i| opts.weak_library_inputs.contains(&i));
-        let mut dylib = tbd_to_dylib_cached(path, &bytes, weak, cache)?;
+        let mut dylib = tbd_to_dylib_cached(path, &bytes, weak, cache, &opts.syslibroots)?;
         dylib.reexport = opts_index.is_some_and(|i| opts.reexport_library_inputs.contains(&i));
         dylib.lazy = opts_index.is_some_and(|i| opts.lazy_library_inputs.contains(&i));
         dylib.upward = opts_index.is_some_and(|i| opts.upward_library_inputs.contains(&i));
@@ -4919,7 +4961,7 @@ mod tests {
 fn test_libsystem_tbd_via_driver() {
     let path = "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator26.4.sdk/usr/lib/libSystem.tbd";
     let bytes = std::fs::read(path).expect("read file");
-    let result = tbd_to_dylib(path, &bytes, false);
+    let result = tbd_to_dylib(path, &bytes, false, &[]);
     match result {
         Ok(dylib) => println!("Parsed successfully: {:?}", dylib.install_name),
         Err(e) => eprintln!("Error: {:?}", e),
