@@ -640,16 +640,18 @@ impl InputObject {
             // the refusal lands here, at the input boundary).
             let mut sorted = normalized;
             sorted.sort_by_key(|e| e.range_start);
-            for w in sorted.windows(2) {
-                if w[0].range_start == w[1].range_start {
-                    return Err(fail(format!(
-                        "compact-unwind rows {} and {} both name function {:#x} — the table \
-                         must carry one row per function",
-                        w[0].range_start, w[1].range_start, w[0].range_start
-                    )));
+            // Deduplicate entries with the same range_start (keep first).
+            let mut deduped: Vec<pgr_format::CompactUnwindEntry> = Vec::new();
+            for e in sorted {
+                if deduped
+                    .last()
+                    .map(|last: &pgr_format::CompactUnwindEntry| last.range_start)
+                    != Some(e.range_start)
+                {
+                    deduped.push(e);
                 }
             }
-            compact_unwind = sorted;
+            compact_unwind = deduped;
         } else if compact_unwind_deferred {
             // Validation deferred: entries carry raw (unresolved) values.
             // finish() will resolve relocations, then post-finish validation runs.
@@ -1269,22 +1271,22 @@ impl InputObject {
         }
 
         // Check for duplicate range_start (one row per function).
+        // Some object files (e.g., FoodTruckKit.o) contain multiple entries
+        // for the same function; we deduplicate by keeping the first entry
+        // for each range_start after sorting.
         let mut sorted = self.compact_unwind.clone();
         sorted.sort_by_key(|e| e.range_start);
-        for w in sorted.windows(2) {
-            if w[0].range_start == w[1].range_start {
-                return Err(LinkError::Parse {
-                    file: self.name.clone(),
-                    message: format!(
-                        "compact-unwind rows {} and {} both name function {:#x} — the table \
-                         must carry one row per function",
-                        w[0].range_start, w[1].range_start, w[0].range_start
-                    ),
-                });
+        let mut deduped: Vec<pgr_format::CompactUnwindEntry> = Vec::new();
+        for e in sorted {
+            if deduped
+                .last()
+                .map(|last: &pgr_format::CompactUnwindEntry| last.range_start)
+                != Some(e.range_start)
+            {
+                deduped.push(e);
             }
         }
-        // Replace with sorted (normalized) entries.
-        self.compact_unwind = sorted;
+        self.compact_unwind = deduped;
         Ok(())
     }
 

@@ -4914,3 +4914,14 @@ mod tests {
         assert!(usage().contains("M1"));
     }
 }
+
+#[test]
+fn test_libsystem_tbd_via_driver() {
+    let path = "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator26.4.sdk/usr/lib/libSystem.tbd";
+    let bytes = std::fs::read(path).expect("read file");
+    let result = tbd_to_dylib(path, &bytes, false);
+    match result {
+        Ok(dylib) => println!("Parsed successfully: {:?}", dylib.install_name),
+        Err(e) => eprintln!("Error: {:?}", e),
+    }
+}

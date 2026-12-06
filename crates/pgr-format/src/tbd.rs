@@ -183,14 +183,11 @@ pub fn parse_tbd(bytes: &[u8]) -> Result<Tbd, FormatError> {
     let mut exports: Option<Vec<TbdSymbol>> = None;
     while let Some(line) = lines.next_line()? {
         let content = content_of(line);
-        if content.contains("tapi-tbd") { eprintln!("GOT tapi-tbd line: {:?}", content); }
-        if content.trim_start().starts_with("--") {
+        // Document marker (--- or --- !tapi-tbd) ends the top-level document.
+        if content.trim_start().starts_with("---") {
             break;
         }
         if content == "..." {
-            break;
-        }
-        if content.contains("tapi-tbd") || content.trim_start().starts_with("--") {
             break;
         }
         let (key, value) = parse_key_value(content)?;
@@ -476,15 +473,26 @@ fn block_groups(lines: &mut Lines<'_>, _intro: &str) -> Result<Vec<SymbolGroup>,
             lines.peeked = Some(line);
             break;
         }
+        // Document marker ends any block.
+        if content.trim_start().starts_with("---") {
+            lines.peeked = Some(line);
+            break;
+        }
         let ind = indent_of(line);
         let stripped = content.trim_start();
-        if !stripped.starts_with('-') || (base_indent != usize::MAX && ind > base_indent) {
-            // Either a stray top-level key (ends the block) or a deeper line
-            // the group loop below already consumed — peek it back.
+        // End block if we hit a top-level key (at or left of base indent, not a group marker).
+        // Child lines (indented deeper than base_indent) belong to the current group
+        // and are handled by the inner loop when we encounter a "targets" key.
+        if base_indent != usize::MAX && ind <= base_indent && !stripped.starts_with('-') {
             lines.peeked = Some(line);
             break;
         }
         if base_indent == usize::MAX {
+            // First line of a block must be a group marker (starting with `-`).
+            if !stripped.starts_with('-') {
+                lines.peeked = Some(line);
+                break;
+            }
             base_indent = ind;
         }
         // `- key: value` or `- _symbol`.
