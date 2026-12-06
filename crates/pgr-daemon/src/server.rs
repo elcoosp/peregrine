@@ -128,8 +128,12 @@ pub fn serve(sock: &Path, idle: Duration) -> Result<(), ServerError> {
                 // accept loop instead.
                 #[cfg(not(target_os = "macos"))]
                 {
-                    stream.set_read_timeout(Some(idle)).map_err(ServerError::Io)?;
-                    stream.set_write_timeout(Some(idle)).map_err(ServerError::Io)?;
+                    stream
+                        .set_read_timeout(Some(idle))
+                        .map_err(ServerError::Io)?;
+                    stream
+                        .set_write_timeout(Some(idle))
+                        .map_err(ServerError::Io)?;
                 }
                 #[cfg(target_os = "macos")]
                 {
