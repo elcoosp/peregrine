@@ -244,6 +244,10 @@ fn address_taken(
                             taken.insert((d.file.0, ts, start));
                         }
                     }
+                    RelocTarget::Local(_) => {
+                        // Local (private extern) symbols don't create cross-object
+                        // address-taken edges for ICF.
+                    }
                 }
             }
         }
@@ -351,6 +355,11 @@ fn refine(
                             None => TargetKey::Section(c.file, tsi, u64::MAX),
                         }
                     }
+                    RelocTarget::Local(_) => {
+                        // Local (private extern) symbols don't create cross-object
+                        // ICF fingerprints.
+                        TargetKey::Section(c.file, c.sect, u64::MAX)
+                    }
                 };
                 fps.push(RelocFp {
                     offset: r.offset - c.start as u32,
@@ -421,6 +430,11 @@ fn refine(
                                             .wrapping_add(start)
                                 }
                             }
+                        }
+                        RelocTarget::Local(_) => {
+                            // Local (private extern) symbols: use a stable
+                            // self-referential class key.
+                            0x2000_0000 | fnv64(&c.file.to_le_bytes())
                         }
                     };
                     fps.push((r.offset - c.start as u32, kind_fp(&r.kind), tclass));

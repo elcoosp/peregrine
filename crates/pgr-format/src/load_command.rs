@@ -87,6 +87,9 @@ pub enum LoadCommandKind {
     SubClient,
     /// `LC_SOURCE_VERSION`.
     SourceVersion,
+    /// `LC_LINKER_OPTION`: linker options embedded in object files (Swift
+    /// emits `-framework`, `-lswiftCore`, etc.).
+    LinkerOption,
     /// `linkedit_data_command` payloads: chained fixups, export trie,
     /// function starts, data-in-code, code signature, split info.
     LinkeditData(u32),
@@ -126,6 +129,7 @@ impl LoadCommandKind {
             LC_SUB_LIBRARY => Self::SubLibrary,
             crate::consts::LC_SUB_CLIENT => Self::SubClient,
             LC_SOURCE_VERSION => Self::SourceVersion,
+            crate::consts::LC_LINKER_OPTION => Self::LinkerOption,
             LC_CODE_SIGNATURE
             | LC_DYLD_CHAINED_FIXUPS
             | LC_DYLD_EXPORTS_TRIE

@@ -528,6 +528,11 @@ pub fn encode_poi(obj: &InputObject, split_symbols: bool) -> Vec<u8> {
         put_u64(&mut p, s.value);
         put_bytes(&mut p, &s.name_bytes);
     }
+    // v7 payload: linker options from LC_LINKER_OPTION.
+    put_u32(&mut p, obj.linker_options.len() as u32);
+    for opt in &obj.linker_options {
+        put_str(&mut p, opt);
+    }
     frame(*POI_MAGIC, &p)
 }
 
@@ -673,6 +678,12 @@ pub fn decode_poi(bytes: &[u8], file: FileId, name: &str, want_split: bool) -> O
             value,
         });
     }
+    // v7 payload: linker options from LC_LINKER_OPTION.
+    let n_linker_opts = r.u32()? as usize;
+    let mut linker_options = Vec::with_capacity(n_linker_opts.min(1 << 16));
+    for _ in 0..n_linker_opts {
+        linker_options.push(r.str()?);
+    }
     if r.at != r.b.len() {
         return None;
     }
@@ -690,6 +701,7 @@ pub fn decode_poi(bytes: &[u8], file: FileId, name: &str, want_split: bool) -> O
         subsections_via_symbols,
         from_archive,
         archive_name,
+        linker_options,
     }))
 }
 

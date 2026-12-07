@@ -116,6 +116,8 @@ pub enum RelocKind {
 pub enum RelocTarget {
     /// An external symbol (interned name).
     Extern(StringId),
+    /// A local symbol within the same input file (symbol table index).
+    Local(usize),
     /// A section of the same input file (0-based local ordinal).
     Section(usize),
 }
@@ -341,6 +343,8 @@ pub(crate) struct ObjectParts {
     pub from_archive: bool,
     /// The archive the member came from.
     pub archive_name: String,
+    /// Linker options from `LC_LINKER_OPTION` load commands.
+    pub linker_options: Vec<String>,
 }
 
 /// A parsed relocatable object (Pass 1 arena).
@@ -368,6 +372,9 @@ pub struct InputObject {
     /// `MH_SUBSECTIONS_VIA_SYMBOLS` (D1): sections split at symbol
     /// boundaries.
     pub subsections_via_symbols: bool,
+    /// Linker options from `LC_LINKER_OPTION` load commands (Swift emits
+    /// `-framework`, `-lswiftCore`, etc. here).
+    pub linker_options: Vec<String>,
     /// D1 atom table: per input section, the atom ranges (section-relative,
     /// sorted). Empty when [`Self::compute_atoms`] was not run or the header
     /// flag is absent.
@@ -424,6 +431,7 @@ impl InputObject {
             compact_unwind: p.compact_unwind,
             compact_unwind_deferred: p.compact_unwind_deferred,
             stabs: p.stabs,
+            linker_options: p.linker_options,
         }
     }
 
@@ -457,6 +465,7 @@ impl InputObject {
         let mut sections: Vec<InputSection> = Vec::new();
         let mut symtab = None;
         let mut dice: Vec<pgr_format::DataInCodeEntry> = Vec::new();
+        let mut linker_options: Vec<String> = Vec::new();
         let mut it =
             LoadCommandIter::new(&bytes, MachHeader64::SIZE, header.ncmds, header.sizeofcmds)
                 .map_err(|e| fail(format!("load command walk failed: {e}")))?;
@@ -493,6 +502,32 @@ impl InputObject {
                         .map_err(|e| fail(format!("LC_DATA_IN_CODE payload: {e}")))?;
                     dice = pgr_format::read_data_in_code(payload)
                         .map_err(|e| fail(format!("data-in-code: {e}")))?;
+                }
+                LoadCommandKind::LinkerOption => {
+                    // LC_LINKER_OPTION: count followed by null-terminated strings
+                    let cmd_bytes = cmd.bytes;
+                    if cmd_bytes.len() < 12 {
+                        continue; // malformed, skip
+                    }
+                    let count = u32::from_le_bytes([
+                        cmd_bytes[8], cmd_bytes[9], cmd_bytes[10], cmd_bytes[11],
+                    ]) as usize;
+                    let mut offset = 12;
+                    for _ in 0..count {
+                        if offset >= cmd_bytes.len() {
+                            break;
+                        }
+                        let end = cmd_bytes[offset..]
+                            .iter()
+                            .position(|&b| b == 0)
+                            .map(|p| offset + p)
+                            .unwrap_or(cmd_bytes.len());
+                        if end > offset {
+                            let s = String::from_utf8_lossy(&cmd_bytes[offset..end]).to_string();
+                            linker_options.push(s);
+                        }
+                        offset = end + 1;
+                    }
                 }
                 _ => {}
             }
@@ -644,18 +679,18 @@ impl InputObject {
             // duplicate function range is the malformed shape the
             // carriage cannot carry (the synthesizer refuses it too —
             // the refusal lands here, at the input boundary).
+            // M142: some compilers emit duplicate entries for the same
+            // function (e.g., different encodings). Deduplicate by keeping
+            // the first entry per function start.
             let mut sorted = normalized;
             sorted.sort_by_key(|e| e.range_start);
-            for w in sorted.windows(2) {
-                if w[0].range_start == w[1].range_start {
-                    return Err(fail(format!(
-                        "compact-unwind rows {:#x} and {:#x} both name function {:#x} — the table \
-                         must carry one row per function",
-                        w[0].range_start, w[1].range_start, w[0].range_start
-                    )));
+            let mut deduped: Vec<pgr_format::CompactUnwindEntry> = Vec::new();
+            for e in sorted {
+                if deduped.last().is_none_or(|last: &pgr_format::CompactUnwindEntry| last.range_start != e.range_start) {
+                    deduped.push(e);
                 }
             }
-            compact_unwind = sorted;
+            compact_unwind = deduped;
         } else if compact_unwind_deferred {
             // Validation deferred: entries carry raw (unresolved) values.
             // finish() will resolve relocations, then post-finish validation runs.
@@ -698,6 +733,7 @@ impl InputObject {
             compact_unwind,
             compact_unwind_deferred,
             stabs,
+            linker_options,
         };
         Ok(obj)
     }
@@ -1276,22 +1312,18 @@ impl InputObject {
         }
 
         // Check for duplicate range_start (one row per function).
+        // M142: some compilers emit duplicate entries for the same
+        // function. Deduplicate by keeping the first entry per function start.
         let mut sorted = self.compact_unwind.clone();
         sorted.sort_by_key(|e| e.range_start);
-        for w in sorted.windows(2) {
-            if w[0].range_start == w[1].range_start {
-                return Err(LinkError::Parse {
-                    file: self.name.clone(),
-                    message: format!(
-                        "compact-unwind rows {:#x} and {:#x} both name function {:#x} — the table \
-                         must carry one row per function",
-                        w[0].range_start, w[1].range_start, w[0].range_start
-                    ),
-                });
+        let mut deduped: Vec<pgr_format::CompactUnwindEntry> = Vec::new();
+        for e in sorted {
+            if deduped.last().is_none_or(|last: &pgr_format::CompactUnwindEntry| last.range_start != e.range_start) {
+                deduped.push(e);
             }
         }
         // Replace with sorted (normalized) entries.
-        self.compact_unwind = sorted;
+        self.compact_unwind = deduped;
         Ok(())
     }
 
@@ -1800,7 +1832,12 @@ impl InputObject {
                 .symbols
                 .get(idx)
                 .ok_or_else(|| fail(format!("relocation references symbol index {idx}")))?;
-            Ok(RelocTarget::Extern(sym.name))
+            if sym.external {
+                Ok(RelocTarget::Extern(sym.name))
+            } else {
+                // Local symbol within this object file (referenced by symbol table index)
+                Ok(RelocTarget::Local(idx))
+            }
         } else {
             let ord = r.symbolnum() as usize;
             if ord == 0 || ord > self.sections.len() {

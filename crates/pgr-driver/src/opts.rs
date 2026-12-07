@@ -1980,12 +1980,15 @@ fn effective_dirs(dirs: &[String], roots: &[String], defaults: &[&str]) -> Vec<S
         }
     };
     for d in dirs {
-        // Absolute user-supplied search paths are NOT reshaped by
-        // -syslibroot (ld64 uses them verbatim); only relative ones are.
-        if d.starts_with('/') {
-            out.push(d.clone());
-        } else {
+        // With exactly one syslibroot, all search paths (including absolute)
+        // are interpreted relative to the SDK root — this matches ld64's
+        // behavior where -L/usr/lib/swift becomes <syslibroot>/usr/lib/swift
+        // when a single -syslibroot is given. With multiple roots, absolute
+        // paths are used verbatim in addition to root-prefixed variants.
+        if roots.len() == 1 || !d.starts_with('/') {
             push_all(&mut out, d);
+        } else {
+            out.push(d.clone());
         }
     }
     for d in defaults {

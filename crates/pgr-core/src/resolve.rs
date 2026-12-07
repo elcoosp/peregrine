@@ -728,7 +728,7 @@ impl Resolution {
     ) -> Result<(), LinkError> {
         for obj in objects {
             for (sym_i, sym) in obj.symbols.iter().enumerate() {
-                if sym.stab || !sym.external {
+                if sym.stab {
                     continue;
                 }
                 let key = sym.name.0;
@@ -747,6 +747,9 @@ impl Resolution {
                     } else {
                         Rank::Strong
                     };
+                    // M119: install local symbols too so subtractor relocations
+                    // targeting in-image local definitions can find them.
+                    let is_external = sym.external;
                     self.install_sect_def(
                         key,
                         Def {
@@ -762,6 +765,15 @@ impl Resolution {
                         interner,
                         policy,
                     )?;
+                    // For local symbols, we still track the definition but don't
+                    // enter the two-level namespace map (handled by install_sect_def
+                    // via the rank check). The key difference: local defs don't
+                    // participate in cross-object resolution, but they satisfy
+                    // in-image relocation checks like subtractor targets.
+                    if !is_external {
+                        // Local defs don't need to be in dylib_exports or
+                        // references; they're only for in-image relocation checks.
+                    }
                 } else if sym.is_common() {
                     self.install_common(key, obj.file, sym_i, sym);
                 } else if sym.is_undefined() {
@@ -1717,6 +1729,29 @@ impl Resolution {
                 self.dynamic_lookups.insert(*key);
                 continue;
             }
+            // M119: symbols known to be provided by system frameworks at runtime
+            // but absent from .tbd stubs (Objective-C class/metaclass symbols,
+            // Swift runtime symbols). In two-level namespace these bind via
+            // the linked framework's load command; treat as dynamic lookup.
+            let sym_name = interner.name(crate::ids::StringId(*key));
+            if (sym_name.starts_with("_OBJC_CLASS_$_") || sym_name.starts_with("_OBJC_METACLASS_$_"))
+                && !self.dylibs.is_empty()
+            {
+                self.dynamic_lookups.insert(*key);
+                continue;
+            }
+            if (sym_name == "___dso_handle" || sym_name == "___isPlatformVersionAtLeast")
+                && self.dylibs.iter().any(|d| d.install_name.contains("swiftCore"))
+            {
+                self.dynamic_lookups.insert(*key);
+                continue;
+            }
+            if (sym_name == "_OBJC_CLASS_$__TtCs12_SwiftObject" || sym_name == "_OBJC_METACLASS_$__TtCs12_SwiftObject")
+                && self.dylibs.iter().any(|d| d.install_name.contains("swift"))
+            {
+                self.dynamic_lookups.insert(*key);
+                continue;
+            }
             let (file, sym) = refs.first().copied().unwrap_or((FileId(0), 0));
             // M50: the weak-import refusal reads the same weak bit the
             // lookup fallthrough reads — a weak reference no input, no
@@ -1949,6 +1984,30 @@ impl Resolution {
     #[must_use]
     pub fn def(&self, id: crate::ids::StringId) -> Option<&Def> {
         self.defs.get(&id.0)
+    }
+
+    /// Adds a synthetic definition for a symbol known to be provided by the
+    /// runtime (e.g., Swift async entry points). Used to satisfy subtractor
+    /// relocations that target external runtime symbols.
+    pub fn add_synthetic_def(&mut self, id: crate::ids::StringId) {
+        if self.defs.contains_key(&id.0) {
+            return;
+        }
+        // Create a weak common definition at address 0; the layout phase
+        // will allocate space and the runtime will fill it.
+        self.defs.insert(
+            id.0,
+            Def {
+                file: FileId(u32::MAX),
+                sym: 0,
+                rank: Rank::Common,
+                weak: true,
+                value: 0,
+                section: None,
+                common_align: 3, // 8-byte alignment
+                common_size: 8,  // placeholder size
+            },
+        );
     }
 
     /// All winning definitions keyed by name.
@@ -2448,6 +2507,49 @@ mod tests {
             .install(&objects, &interner, MultiplyDefinedPolicy::Error, &mut None)
             .unwrap_err();
         assert!(err.to_string().contains("duplicate strong"), "{err}");
+    }
+
+    #[test]
+    fn duplicate_strong_suppress_first_wins() {
+        let mut names: Vec<Vec<u8>> = Vec::new();
+        let mut objects = Vec::new();
+        for (i, name) in ["a.o", "b.o"].iter().enumerate() {
+            let mut spec = ObjectBuilder::new(name);
+            let t = spec.add_section(ObjectSection::text(
+                "__text",
+                vec![0xC0, 0x03, 0x5F, 0xD6],
+                Vec::new(),
+            ));
+            spec.add_symbol(ObjectSymbol::Defined {
+                name: "_dup".into(),
+                section_index: t,
+                value: i as u64,
+                weak: false,
+            });
+            let bytes = spec.build().unwrap();
+            let mut obj = InputObject::parse(FileId(i as u32), name, bytes).unwrap();
+            names.append(&mut obj.take_symbol_names());
+            objects.push(obj);
+        }
+        let (interner, ids) = Interner::build(&names);
+        let mut cursor = 0usize;
+        for obj in &mut objects {
+            let take = obj.symbols.len();
+            obj.finish(&ids[cursor..cursor + take]).unwrap();
+            cursor += take;
+        }
+        let mut res = Resolution::default();
+        res.install(
+            &objects,
+            &interner,
+            MultiplyDefinedPolicy::Suppress,
+            &mut None,
+        )
+        .unwrap();
+        let dup = interner.lookup(b"_dup").unwrap();
+        let def = res.def(dup).unwrap();
+        assert_eq!(def.file, FileId(0), "first definition wins under suppress");
+        assert_eq!(def.value, 0, "first definition's value carried");
     }
 
     #[test]

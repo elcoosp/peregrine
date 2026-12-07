@@ -529,6 +529,34 @@ fn encode_one(
                 })?;
                 Ok(u32::from(p.ordinal))
             }
+            RelocTarget::Local(sym_idx) => {
+                // Local (private extern) symbols don't go in the dynamic symbol table.
+                // They are resolved to their section + offset in the output.
+                // Find the section this local symbol belongs to.
+                let sym_idx = *sym_idx;
+                let obj = &link.objects[file as usize];
+                if sym_idx < obj.symbols.len() {
+                    let sym = &obj.symbols[sym_idx];
+                    if let Some(sect) = sym.section {
+                        let p = placement.by_input.get(&(file, sect)).ok_or_else(|| {
+                            refuse(format!(
+                                "local symbol names input section {sect}, which has no merged section"
+                            ))
+                        })?;
+                        Ok(u32::from(p.ordinal))
+                    } else {
+                        Err(refuse(format!(
+                            "local symbol {sym_idx} has no section in {}",
+                            obj.name
+                        )))
+                    }
+                } else {
+                    Err(refuse(format!(
+                        "local symbol index {sym_idx} out of range for {}",
+                        obj.name
+                    )))
+                }
+            }
         }
     };
     match &r.kind {
@@ -657,7 +685,7 @@ fn encode_one(
 }
 
 /// True when the target names a symbol-table entry (`r_extern=1`);
-/// section targets ride `!r_extern` with the merged 1-based ordinal.
+/// section targets and local symbols ride `!r_extern` with the merged 1-based ordinal.
 fn idx_extern(t: &RelocTarget) -> bool {
     matches!(t, RelocTarget::Extern(_))
 }

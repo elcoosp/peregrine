@@ -333,6 +333,27 @@ pub fn compute(
                             });
                         }
                     }
+                    RelocTarget::Local(sym_idx) => {
+                        // Local (private extern) symbol within the same object file.
+                        // Resolve to its section and value, then find the containing atom.
+                        if sym_idx < obj.symbols.len() {
+                            let sym = &obj.symbols[sym_idx];
+                            if let Some(sect) = sym.section {
+                                let addend = sym.value as u64;
+                                if let Some(target) = node_of(fi as u32, sect as u32, addend) {
+                                    per_atom[idx].push(Edge {
+                                        target,
+                                        via: None,
+                                        site: crate::revindex::RefSite {
+                                            file: obj.file,
+                                            in_sect: si,
+                                            offset: u64::from(r.offset),
+                                        },
+                                    });
+                                }
+                            }
+                        }
+                    }
                 }
             }
             f_edges.push(per_atom);

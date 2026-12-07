@@ -961,6 +961,7 @@ fn resolve_lib_with(
     not_found: &mut Vec<String>,
     probe: Option<&ProbeCache>,
 ) -> Result<Option<(String, Vec<u8>)>, DriverError> {
+    let debug = std::env::var("PGR_DEBUG_RESOLVE").is_ok();
     let candidates = [
         "lib".to_owned() + name + ".tbd",
         name.to_owned() + ".tbd",
@@ -981,6 +982,12 @@ fn resolve_lib_with(
             for cand in round {
                 grid.push((cand.clone(), Path::new(dir).join(cand)));
             }
+        }
+    }
+    if debug {
+        eprintln!("[PGR_DEBUG] resolve_lib_with '{}': trying {} candidates across {} dirs", name, grid.len(), lib_dirs.len());
+        for (cand, p) in &grid {
+            eprintln!("[PGR_DEBUG]   candidate: {} -> {}", cand, p.display());
         }
     }
     let stats = |p: &Path| match probe {
@@ -1004,9 +1011,15 @@ fn resolve_lib_with(
                 path: p.display().to_string(),
                 source,
             })?;
+            if debug {
+                eprintln!("[PGR_DEBUG] resolve_lib_with '{}' FOUND: {}", name, p.display());
+            }
             return Ok(Some((p.display().to_string(), bytes)));
         }
         not_found.push(p.display().to_string());
+    }
+    if debug {
+        eprintln!("[PGR_DEBUG] resolve_lib_with '{}' NOT FOUND", name);
     }
     Ok(None)
 }
@@ -1052,22 +1065,35 @@ pub fn resolve_framework(
     framework_dirs: &[String],
     not_found: &mut Vec<String>,
 ) -> Result<Option<(String, Vec<u8>)>, DriverError> {
+    let debug = std::env::var("PGR_DEBUG_RESOLVE").is_ok();
     let stems = [
         format!("{name}.framework/{name}.tbd"),
         format!("{name}.framework/{name}"),
     ];
+    if debug {
+        eprintln!("[PGR_DEBUG] resolve_framework '{}': trying {} stems across {} dirs", name, stems.len(), framework_dirs.len());
+    }
     for dir in framework_dirs {
         for stem in &stems {
             let p = Path::new(dir).join(stem);
+            if debug {
+                eprintln!("[PGR_DEBUG]   candidate: {} -> {}", stem, p.display());
+            }
             if p.is_file() {
                 let bytes = std::fs::read(&p).map_err(|source| DriverError::Io {
                     path: p.display().to_string(),
                     source,
                 })?;
+                if debug {
+                    eprintln!("[PGR_DEBUG] resolve_framework '{}' FOUND: {}", name, p.display());
+                }
                 return Ok(Some((p.display().to_string(), bytes)));
             }
             not_found.push(p.display().to_string());
         }
+    }
+    if debug {
+        eprintln!("[PGR_DEBUG] resolve_framework '{}' NOT FOUND", name);
     }
     Ok(None)
 }
@@ -1290,6 +1316,54 @@ fn link_to_image_recorded(
     DriverError,
 > {
     let (mut prepared, cache) = prepare_link(opts)?;
+
+    // Extract and resolve linker options from LC_LINKER_OPTION in all objects.
+    let mut all_linker_options = Vec::new();
+    // Mapped inputs: bytes are already in prepared.inputs.
+    for input in &prepared.inputs {
+        all_linker_options.extend(extract_linker_options(&input.bytes));
+    }
+    // Deferred inputs: read the file bytes to extract load commands.
+    for deferred in &prepared.deferred {
+        if let Ok(bytes) = std::fs::read(&deferred.path) {
+            all_linker_options.extend(extract_linker_options(&bytes));
+        }
+    }
+    if !all_linker_options.is_empty() {
+        let lib_dirs = opts::effective_lib_dirs(&opts.lib_dirs, &opts.syslibroots);
+        let framework_dirs = opts::effective_framework_dirs(&opts.framework_dirs, &opts.syslibroots);
+        // DEBUG: print search dirs
+        if std::env::var("PGR_DEBUG_RESOLVE").is_ok() {
+            eprintln!("[PGR_DEBUG] lib_dirs: {:?}", lib_dirs);
+            eprintln!("[PGR_DEBUG] framework_dirs: {:?}", framework_dirs);
+            eprintln!("[PGR_DEBUG] all_linker_options: {:?}", all_linker_options);
+        }
+        let probe_cache = ProbeCache::default();
+        let cpu = opts.config.cpu;
+        let extra_dylibs = resolve_linker_options(
+            &all_linker_options,
+            &lib_dirs,
+            &framework_dirs,
+            opts.search_order,
+            &mut prepared.deps,
+            &opts.syslibroots,
+            cache.as_ref(),
+            &probe_cache,
+            cpu,
+        )?;
+        // Deduplicate dylibs by install_name to avoid blowing up the load
+        // command size (many LC_LINKER_OPTION entries reference the same
+        // libraries).
+        let mut seen = std::collections::HashSet::new();
+        let mut deduped = Vec::new();
+        for d in extra_dylibs {
+            if seen.insert(d.install_name.clone()) {
+                deduped.push(d);
+            }
+        }
+        prepared.config.dylibs.extend(deduped);
+    }
+
     // M58/M61: the observed faces — the time report's and the timeline's
     // collectors ride the one-shot pipeline (the resident lane is served
     // on the wire — v40/v41, the session's own observed run; the
@@ -2730,6 +2804,139 @@ fn write_dependency_record(
         })?;
     }
     Ok(())
+}
+
+/// Extracts linker options from `LC_LINKER_OPTION` load commands in object bytes.
+fn extract_linker_options(bytes: &[u8]) -> Vec<String> {
+    let debug = std::env::var("PGR_DEBUG_RESOLVE").is_ok();
+    use pgr_format::{MachHeader64, load_command::{LoadCommandIter, LoadCommandKind}, consts};
+    let mut options = Vec::new();
+    if let Ok(header) = MachHeader64::parse(bytes) {
+        if header.filetype == consts::MH_OBJECT {
+            if let Ok(mut it) = LoadCommandIter::new(bytes, MachHeader64::SIZE, header.ncmds, header.sizeofcmds) {
+                while let Ok(Some(cmd)) = it.next_command() {
+                    if let LoadCommandKind::LinkerOption = cmd.kind {
+                        // LC_LINKER_OPTION: count followed by null-terminated strings
+                        let cmd_bytes = cmd.bytes;
+                        if cmd_bytes.len() < 12 {
+                            continue;
+                        }
+                        let count = u32::from_le_bytes([
+                            cmd_bytes[8], cmd_bytes[9], cmd_bytes[10], cmd_bytes[11],
+                        ]) as usize;
+                        let mut offset = 12;
+                        for _ in 0..count {
+                            if offset >= cmd_bytes.len() {
+                                break;
+                            }
+                            let end = cmd_bytes[offset..]
+                                .iter()
+                                .position(|&b| b == 0)
+                                .map(|p| offset + p)
+                                .unwrap_or(cmd_bytes.len());
+                            if end > offset {
+                                let s = String::from_utf8_lossy(&cmd_bytes[offset..end]).to_string();
+                                if debug {
+                                    eprintln!("[PGR_DEBUG] extract_linker_options: found '{}'", s);
+                                }
+                                options.push(s);
+                            }
+                            offset = end + 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if debug {
+        eprintln!("[PGR_DEBUG] extract_linker_options: returning {} options: {:?}", options.len(), options);
+    }
+    options
+}
+
+/// Resolves linker options (from LC_LINKER_OPTION) to dylibs using the
+/// same search logic as command-line `-l` and `-framework` flags.
+fn resolve_linker_options(
+    options: &[String],
+    lib_dirs: &[String],
+    framework_dirs: &[String],
+    search_order: opts::SearchOrder,
+    deps: &mut pgr_core::dep_info::DependencyRecord,
+    syslibroots: &[String],
+    cache: Option<&pgr_core::cache::PoiCache>,
+    probe_cache: &ProbeCache,
+    cpu: pgr_core::cpu::CpuFamily,
+) -> Result<Vec<Dylib>, DriverError> {
+    let debug = std::env::var("PGR_DEBUG_RESOLVE").is_ok();
+    if debug {
+        eprintln!("[PGR_DEBUG] resolve_linker_options called with {} options", options.len());
+        eprintln!("[PGR_DEBUG] lib_dirs: {:?}", lib_dirs);
+        eprintln!("[PGR_DEBUG] framework_dirs: {:?}", framework_dirs);
+    }
+    let mut dylibs = Vec::new();
+    let mut i = 0;
+    while i < options.len() {
+        let opt = &options[i];
+        if opt == "-framework" {
+            i += 1;
+            if i >= options.len() {
+                break;
+            }
+            let name = &options[i];
+            if debug {
+                eprintln!("[PGR_DEBUG] Trying -framework {}", name);
+            }
+            let mut probes = Vec::new();
+            if let Some((path, bytes)) = resolve_framework(name, framework_dirs, &mut probes)? {
+                for probe in &probes {
+                    deps.record_not_found(&dep_path(probe))?;
+                }
+                deps.record_input(&dep_path(&path))?;
+                let bytes = match universal_family_slice(&path, &bytes, cpu)? {
+                    Some(sliced) => sliced,
+                    None => bytes,
+                };
+                let mut dylib = if looks_like_tbd(&bytes) {
+                    tbd_to_dylib_cached(&path, &bytes, false, cache, syslibroots)?
+                } else if pgr_format::MachHeader64::parse(&bytes)
+                    .is_ok_and(|h| h.filetype == pgr_format::consts::MH_DYLIB)
+                {
+                    scan_dylib(&path, &bytes)?
+                } else {
+                    continue;
+                };
+                dylibs.push(dylib);
+            }
+        } else if opt.starts_with("-l") {
+            let name = &opt[2..];
+            if debug {
+                eprintln!("[PGR_DEBUG] Trying -l {}", name);
+            }
+            let mut probes = Vec::new();
+            if let Some((path, bytes)) = resolve_lib_with(name, lib_dirs, search_order, &mut probes, Some(probe_cache))? {
+                for probe in &probes {
+                    deps.record_not_found(&dep_path(probe))?;
+                }
+                deps.record_input(&dep_path(&path))?;
+                let bytes = match universal_family_slice(&path, &bytes, cpu)? {
+                    Some(sliced) => sliced,
+                    None => bytes,
+                };
+                let mut dylib = if looks_like_tbd(&bytes) {
+                    tbd_to_dylib_cached(&path, &bytes, false, cache, syslibroots)?
+                } else if pgr_format::MachHeader64::parse(&bytes)
+                    .is_ok_and(|h| h.filetype == pgr_format::consts::MH_DYLIB)
+                {
+                    scan_dylib(&path, &bytes)?
+                } else {
+                    continue;
+                };
+                dylibs.push(dylib);
+            }
+        }
+        i += 1;
+    }
+    Ok(dylibs)
 }
 
 /// Classifies and maps one input path: `.tbd`/dylib → [`Dylib`], archive →

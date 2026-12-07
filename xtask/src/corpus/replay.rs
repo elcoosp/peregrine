@@ -329,7 +329,9 @@ pub fn run_replay(args: &ReplayArgs) -> Result<(), String> {
             .args(&rebuilt[1..])
             .current_dir(&cwd)
             .env_clear()
-            .envs(replay_env(&snapshot.env));
+            .envs(replay_env(&snapshot.env))
+            // Pass through PGR_DEBUG_RESOLVE for debugging linker option resolution
+            .env("PGR_DEBUG_RESOLVE", std::env::var("PGR_DEBUG_RESOLVE").unwrap_or_default());
         let status = command
             .status()
             .map_err(|e| format!("running {}: {e}", rebuilt[0]))?;

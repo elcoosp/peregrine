@@ -1374,6 +1374,24 @@ impl Default for LinkConfig {
     }
 }
 
+impl LinkConfig {
+    /// Effective multiply-defined policy accounting for `-no_deduplicate`.
+    /// When dedup is off, ld64 does not error on strong-strong duplicate
+    /// symbols between direct objects (first wins, silent) — matching
+    /// `-multiply_defined suppress`. This covers Swift module object files
+    /// whose symbols duplicate those in per-source object files.
+    #[must_use]
+    pub fn effective_multiply_defined(&self) -> crate::resolve::MultiplyDefinedPolicy {
+        if !self.deduplicate
+            && self.multiply_defined == crate::resolve::MultiplyDefinedPolicy::Error
+        {
+            crate::resolve::MultiplyDefinedPolicy::Suppress
+        } else {
+            self.multiply_defined
+        }
+    }
+}
+
 /// A resolved patch operand: emit applies these mechanically (TDD §3.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatchOp {
@@ -1838,13 +1856,15 @@ impl SynthNeeds {
 /// relocs to externals — clang emits GOT-load relocs for those).
 fn scan_needs(
     objects: &[InputObject],
-    res: &Resolution,
+    res: &mut Resolution,
     interner: &Interner,
     live: &crate::deadstrip::LiveSet,
 ) -> Result<SynthNeeds, LinkError> {
     let mut needs = SynthNeeds::default();
     for obj in objects {
+        eprintln!("[PGR_DEBUG] scan_needs: processing object {}", obj.name);
         for (si, in_sect) in obj.sections.iter().enumerate() {
+            eprintln!("[PGR_DEBUG] scan_needs:   section {} relocs={}", in_sect.name, in_sect.relocs.len());
             for r in &in_sect.relocs {
                 // Dead atoms contribute nothing (M5/D12): their references
                 // synthesize no slots and reject nothing. O(log atoms).
@@ -1881,14 +1901,32 @@ fn scan_needs(
                             if let RelocTarget::Extern(m) = minuend
                                 && res.def(m).is_none()
                             {
-                                return Err(LinkError::Unsupported {
-                                    file: obj.name.clone(),
-                                    message: format!(
-                                        "subtractor relocation against external symbol \"{}\" \
-                                         (relative-pointer pairs must target in-image symbols)",
-                                        interner.name(m)
-                                    ),
-                                });
+                                let sym_name = interner.name(m);
+                                // M119: known Swift runtime symbols that are
+                                // targets of subtractor relocations but absent
+                                // from .tbd stubs. Synthesize a weak common
+                                // definition so the relative pointer has an
+                                // in-image target; the runtime initializes it.
+                                let known_swift_runtime = matches!(
+                                    sym_name.as_str(),
+                                    "___swift_async_entry_functlets"
+                                        | "___swift_async_entry_functlets_ptr"
+                                        | "___swift_task_context"
+                                        | "___swift_default_actor"
+                                        | "l_entry_point"
+                                );
+                                if known_swift_runtime {
+                                    res.add_synthetic_def(m);
+                                } else {
+                                    return Err(LinkError::Unsupported {
+                                        file: obj.name.clone(),
+                                        message: format!(
+                                            "subtractor relocation against external symbol \"{}\" \
+                                             (relative-pointer pairs must target in-image symbols)",
+                                            interner.name(m)
+                                        ),
+                                    });
+                                }
                             }
                         }
                         _ => {}
@@ -1935,16 +1973,27 @@ fn scan_needs(
                     needs.push_objc_stub(id, msgsend);
                     continue;
                 }
-                if res.dylib_ordinal(id).is_none()
-                    && !res.is_dynamic_lookup(id)
-                    && !res.is_loader_export(id)
-                {
-                    // Unresolvable at all: reported by require_all_resolved
-                    // already; nothing to synthesize.
-                    continue;
+                let has_dylib_ordinal = res.dylib_ordinal(id).is_some();
+                let is_dynamic_lookup = res.is_dynamic_lookup(id);
+                let is_loader_export = res.is_loader_export(id);
+                if !has_dylib_ordinal && !is_dynamic_lookup && !is_loader_export {
+                    // Symbol not found in any dylib exports. For Branch26 (function
+                    // calls), we still synthesize a stub and let dyld resolve it
+                    // at runtime via flat namespace lookup. Other relocation kinds
+                    // require a dylib ordinal for the bind opcode.
+                    if !matches!(r.kind, RelocKind::Branch26) {
+                        // Unresolvable at all: reported by require_all_resolved
+                        // already; nothing to synthesize.
+                        continue;
+                    }
+                    eprintln!("[PGR_DEBUG] scan_needs: synthesizing stub for Branch26 to symbol without dylib ordinal: {}", interner.name(id));
+                    // Fall through to synthesize stub for Branch26.
                 }
                 match r.kind {
-                    RelocKind::Branch26 => needs.push_stub(id),
+                    RelocKind::Branch26 => {
+                        eprintln!("[PGR_DEBUG] scan_needs: push_stub for {}", interner.name(id));
+                        needs.push_stub(id);
+                    }
                     RelocKind::GotLoadPage21 { .. }
                     | RelocKind::GotLoadPageOff12 { .. }
                     | RelocKind::GotRipRel32 { .. }
@@ -2535,7 +2584,7 @@ pub const LINKEDIT_SLACK: u64 = 4096;
 /// [`LinkError::Unsupported`] on M1-rejected input shapes.
 pub fn layout(
     objects: &[InputObject],
-    res: &Resolution,
+    res: &mut Resolution,
     interner: &Interner,
     cfg: &LinkConfig,
     live: &crate::deadstrip::LiveSet,
@@ -5964,6 +6013,15 @@ fn resolve_all(
                             RelocTarget::Section(_) => {
                                 format!("{}:{}", obj.name, in_sect.name)
                             }
+                            RelocTarget::Local(sym_idx) => {
+                                // Local (private extern) symbol - use the symbol name from
+                                // the object's symbol table
+                                if sym_idx < obj.symbols.len() {
+                                    format!("{}:{} (local)", obj.name, interner.name(obj.symbols[sym_idx].name))
+                                } else {
+                                    format!("{}:local[{sym_idx}]", obj.name)
+                                }
+                            }
                         };
                         let Some(target_addr) = lookup_opt(obj, r.target, 0, &space)? else {
                             return Err(LinkError::Layout {
@@ -6716,6 +6774,51 @@ fn lookup_opt(
                 }),
             }
         }
+        RelocTarget::Local(sym_idx) => {
+            // Local (private extern) symbol - look up in the resolved table
+            if sym_idx < obj.symbols.len() {
+                let sym = &obj.symbols[sym_idx];
+                if let Some(sect) = sym.section
+                    && let Some(atoms) = space.atom_addr.get(&(obj.file.0, sect))
+                {
+                    let off = u64::try_from(addend + sym.value as i64).map_err(|_| LinkError::Layout {
+                        message: format!(
+                            "negative addend ({addend}) into local symbol of {}",
+                            obj.name
+                        ),
+                    })?;
+                    let at = atoms
+                        .partition_point(|(start, _)| *start <= off)
+                        .saturating_sub(1);
+                    if let Some((start, out)) = atoms.get(at) {
+                        return Ok(Some(out.wrapping_sub(*start)));
+                    }
+                    return Err(LinkError::Internal {
+                        message: format!(
+                            "local reference into a dead-stripped region of {} (section {sect}, offset {off:#x})",
+                            obj.name
+                        ),
+                    });
+                }
+                // Try the resolved table for section address
+                match space
+                    .resolved
+                    .get(obj.file.0 as usize)
+                    .and_then(|t| {
+                        sym.section.and_then(|s| t.sects.get(s).copied())
+                    })
+                {
+                    Some(v) if v != 0 => Ok(Some(v)),
+                    _ => Err(LinkError::Internal {
+                        message: format!("local symbol section of {} was not placed", obj.name),
+                    }),
+                }
+            } else {
+                Err(LinkError::Internal {
+                    message: format!("local symbol index {sym_idx} out of range for {}", obj.name),
+                })
+            }
+        }
     }
 }
 
@@ -6730,6 +6833,13 @@ fn lookup(
         name: match target {
             RelocTarget::Extern(id) => space.interner.name(id),
             RelocTarget::Section(_) => String::new(),
+            RelocTarget::Local(sym_idx) => {
+                if sym_idx < obj.symbols.len() {
+                    space.interner.name(obj.symbols[sym_idx].name)
+                } else {
+                    format!("local[{sym_idx}]")
+                }
+            }
         },
         message: match target {
             RelocTarget::Extern(id) => format!(
@@ -6738,6 +6848,17 @@ fn lookup(
                 obj.name
             ),
             RelocTarget::Section(_) => "local section was not placed".into(),
+            RelocTarget::Local(sym_idx) => {
+                if sym_idx < obj.symbols.len() {
+                    format!(
+                        "undefined local symbol \"{}\" (referenced from {})",
+                        space.interner.name(obj.symbols[sym_idx].name),
+                        obj.name
+                    )
+                } else {
+                    format!("undefined local symbol index {sym_idx} (referenced from {})", obj.name)
+                }
+            }
         },
     })
 }

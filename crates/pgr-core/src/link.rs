@@ -510,7 +510,7 @@ pub fn link_from_objects_observed(
                     cfg.no_weak_imports,
                     cfg.module_policy,
                     cfg.flat_namespace,
-                    cfg.multiply_defined,
+                    cfg.effective_multiply_defined(),
                     &mut observer,
                 );
                 match replay {
@@ -558,7 +558,7 @@ pub fn link_from_objects_observed(
     } else {
         let mut full = Resolution::default();
         full.install_make_undefined(&make_undefined_ids, &objects, &interner)?;
-        full.install(&objects, &interner, cfg.multiply_defined, &mut observer)?;
+        full.install(&objects, &interner, cfg.effective_multiply_defined(), &mut observer)?;
         full.install_dylibs(&cfg.dylibs, &export_ids);
         full.install_loader_exports(&loader_ids);
         full.require_all_resolved(
@@ -714,7 +714,7 @@ pub fn link_from_objects_observed(
 
     // ---- Pass 3: layout -------------------------------------------------------
     let layout_started = Instant::now();
-    let layout = layout(&objects, &res, &interner, cfg, &live, &fold)?;
+    let layout = layout(&objects, &mut res, &interner, cfg, &live, &fold)?;
     emit_phase(
         &mut observer,
         Phase::Layout,
@@ -1643,7 +1643,7 @@ fn link_reloc_inner(
     // M113: the relocatable walk never carries the trace face — the knob
     // is refused above (the object's symtab is the input's, verbatim);
     // the slot rides `None` by construction here.
-    res.install(&objects, &interner, cfg.multiply_defined, &mut None)?;
+    res.install(&objects, &interner, cfg.effective_multiply_defined(), &mut None)?;
     // M108: the default policy's walk product (the non-default faces the
     // re-check above refused) — the record faces derive nothing under
     // `error`; the call keeps the relocatable path's contract symmetric

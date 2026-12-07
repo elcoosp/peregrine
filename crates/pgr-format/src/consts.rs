@@ -186,6 +186,9 @@ pub const LC_MAIN: u32 = 0x28 | LC_REQ_DYLD;
 pub const LC_DATA_IN_CODE: u32 = 0x29;
 /// Source version (`LC_SOURCE_VERSION`).
 pub const LC_SOURCE_VERSION: u32 = 0x2a;
+/// `LC_LINKER_OPTION`: linker options embedded in object files (Swift
+/// emits `-framework`, `-lswiftCore`, etc.).
+pub const LC_LINKER_OPTION: u32 = 0x2d;
 /// 64-bit encryption info (App Store images).
 pub const LC_ENCRYPTION_INFO_64: u32 = 0x2c;
 /// Minimum tvOS target (legacy form).
