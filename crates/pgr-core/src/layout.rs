@@ -4908,10 +4908,13 @@ fn build_bucket_pieces(
                 continue;
             }
             // Chained fixups require 8-byte slot alignment. If this section has
-            // any UNSIGNED relocations (which become chained fixups), ensure
-            // pieces get at least 8-byte alignment.
-            let has_unsigned_relocs = in_sect.relocs.iter().any(|r| r.kind == RelocKind::Unsigned);
-            let piece_align_log2 = if has_unsigned_relocs {
+            // any chained-fixup relocations (PointerToGot or 64-bit UNSIGNED),
+            // ensure pieces get at least 8-byte alignment.
+            let has_chained_fixup_relocs = in_sect.relocs.iter().any(|r| {
+                matches!(r.kind, RelocKind::PointerToGot)
+                    || (r.kind == RelocKind::Unsigned && r.length_log2 == 3)
+            });
+            let piece_align_log2 = if has_chained_fixup_relocs {
                 in_sect.align_log2.max(3)
             } else {
                 in_sect.align_log2
@@ -4921,20 +4924,16 @@ fn build_bucket_pieces(
             // instance per atom; the bucket's pieces are the canonical
             // (first live) copy of each unique content. With the dedup off
             // (`-no_deduplicate`) the section falls through to the plain
-            // paths below — the verbatim pass-through.
-            let is_literal = dedup && !in_sect.zerofill && is_literal_section(in_sect.flags);
+            // paths below — the verbatim pass-through. Literal sections with
+            // chained-fixup relocations must not take the literal path
+            // because chained fixups require 8-byte slot alignment which the
+            // literal path cannot guarantee (per-atom pieces may place fixups
+            // at unaligned offsets within the atom).
+            let is_literal = dedup
+                && !in_sect.zerofill
+                && is_literal_section(in_sect.flags)
+                && !has_chained_fixup_relocs;
             if is_literal {
-                if has_unsigned_relocs {
-                    let fixup_offsets: Vec<u64> = in_sect
-                        .relocs
-                        .iter()
-                        .filter(|r| r.kind == RelocKind::Unsigned && r.length_log2 == 3)
-                        .map(|r| u64::from(r.offset))
-                        .collect();
-                    if !fixup_offsets.is_empty() {
-                        eprintln!("[PGR_DEBUG_FIXUP5] Literal path: file={:?} si={} has {} 64-bit UNSIGNED relocs at offsets: {:?}", obj.file, si, fixup_offsets.len(), fixup_offsets);
-                    }
-                }
                 // D4: collect this section's literal instances; the bucket's
                 // pieces are the canonical (first live) copy of each unique
                 // content (a string for cstrings, a fixed-width value for
@@ -5024,44 +5023,44 @@ fn build_bucket_pieces(
                 || cstring_rank_active && in_sect.flags & SECTION_TYPE_MASK == S_CSTRING_LITERALS
                 || (!fold.is_empty() && in_sect.flags & S_ATTR_PURE_INSTRUCTIONS != 0);
             if in_sect.zerofill || !atom_granular {
-                if has_unsigned_relocs {
+                if has_chained_fixup_relocs {
                     let fixup_offsets: Vec<u64> = in_sect
                         .relocs
                         .iter()
-                        .filter(|r| r.kind == RelocKind::Unsigned && r.length_log2 == 3)
+                        .filter(|r| {
+                            matches!(r.kind, RelocKind::PointerToGot)
+                                || (r.kind == RelocKind::Unsigned && r.length_log2 == 3)
+                        })
                         .map(|r| u64::from(r.offset))
                         .collect();
                     if !fixup_offsets.is_empty() {
-                        eprintln!("[PGR_DEBUG_FIXUP4] Whole-section path: file={:?} si={} has {} 64-bit UNSIGNED relocs at offsets: {:?}", obj.file, si, fixup_offsets.len(), fixup_offsets);
                     }
-                    let mut fixup_offsets = fixup_offsets;
-                    fixup_offsets.sort_unstable();
-                    fixup_offsets.dedup();
-                    let mut prev_end = 0u64;
+                    // Build 8-byte-aligned windows for each chained fixup.
+                    let mut windows: Vec<(u64, u64)> = Vec::new();
                     for &fo in &fixup_offsets {
-                        if fo >= prev_end && fo < in_sect.size {
-                            if fo > prev_end {
-                                pieces_of_bucket[bi].push(Piece {
-                                    file: obj.file,
-                                    in_sect: si,
-                                    in_range: in_sect.data.start + prev_end..in_sect.data.start + fo,
-                                    offset: 0,
-                                    size: fo - prev_end,
-                                    align_log2: piece_align_log2,
-                                    zerofill: false,
-                                    common_name: None,
-                                    patches: Vec::new(),
-                                    fixup_slots: Vec::new(),
-                                    synth: None,
-                                });
+                        if fo < in_sect.size {
+                            let aligned_start = fo & !7u64;
+                            let window_end = (fo + 8).min(in_sect.size);
+                            if let Some(last) = windows.last_mut() {
+                                if aligned_start <= last.1 {
+                                    last.1 = last.1.max(window_end);
+                                } else {
+                                    windows.push((aligned_start, window_end));
+                                }
+                            } else {
+                                windows.push((aligned_start, window_end));
                             }
-                            let piece_size = 8u64.min(in_sect.size - fo);
+                        }
+                    }
+                    let mut prev_end = 0u64;
+                    for (win_start, win_end) in windows {
+                        if win_start > prev_end {
                             pieces_of_bucket[bi].push(Piece {
                                 file: obj.file,
                                 in_sect: si,
-                                in_range: in_sect.data.start + fo..in_sect.data.start + fo + piece_size,
+                                in_range: in_sect.data.start + prev_end..in_sect.data.start + win_start,
                                 offset: 0,
-                                size: piece_size,
+                                size: win_start - prev_end,
                                 align_log2: piece_align_log2,
                                 zerofill: false,
                                 common_name: None,
@@ -5069,8 +5068,22 @@ fn build_bucket_pieces(
                                 fixup_slots: Vec::new(),
                                 synth: None,
                             });
-                            prev_end = fo + piece_size;
                         }
+                        let piece_size = win_end - win_start;
+                        pieces_of_bucket[bi].push(Piece {
+                            file: obj.file,
+                            in_sect: si,
+                            in_range: in_sect.data.start + win_start..in_sect.data.start + win_end,
+                            offset: 0,
+                            size: piece_size,
+                            align_log2: piece_align_log2.max(3),
+                            zerofill: false,
+                            common_name: None,
+                            patches: Vec::new(),
+                            fixup_slots: Vec::new(),
+                            synth: None,
+                        });
+                        prev_end = win_end;
                     }
                     if prev_end < in_sect.size {
                         pieces_of_bucket[bi].push(Piece {
@@ -5108,19 +5121,19 @@ fn build_bucket_pieces(
             // symbol boundaries; other objects stay whole-section). M6 ICF:
             // folded atoms leave the layout; their symbols resolve to the
             // canonical copy through the fold map.
-            // For sections with 64-bit UNSIGNED relocations, further split
-            // atoms at fixup slot offsets so each slot lands at piece start
-            // (8-byte aligned).
-            let fixup_offsets: Vec<u64> = if has_unsigned_relocs {
+            // For sections with chained-fixup relocations (Unsigned 64-bit or
+            // PointerToGot), further split atoms at fixup slot offsets so each
+            // slot lands at piece start (8-byte aligned).
+            let fixup_offsets: Vec<u64> = if has_chained_fixup_relocs {
                 let fos: Vec<u64> = in_sect
                     .relocs
                     .iter()
-                    .filter(|r| r.kind == RelocKind::Unsigned && r.length_log2 == 3)
+                    .filter(|r| {
+                        matches!(r.kind, RelocKind::PointerToGot)
+                            || (r.kind == RelocKind::Unsigned && r.length_log2 == 3)
+                    })
                     .map(|r| u64::from(r.offset))
                     .collect();
-                if !fos.is_empty() {
-                    eprintln!("[PGR_DEBUG_FIXUP3] Section file={:?} si={} has {} 64-bit UNSIGNED relocs at offsets: {:?}", obj.file, si, fos.len(), fos);
-                }
                 fos
             } else {
                 Vec::new()
@@ -5134,31 +5147,35 @@ fn build_bucket_pieces(
                 let atom_start = range.start;
                 let atom_end = range.end;
                 if !fixup_offsets.is_empty() {
-                    let mut prev = atom_start;
+                    // Build 8-byte-aligned windows for each chained fixup.
+                    // Round each fixup offset down to 8-byte boundary, then
+                    // merge overlapping/adjacent windows so each fixup gets
+                    // an 8-byte-aligned piece start.
+                    let mut windows: Vec<(u64, u64)> = Vec::new();
                     for &fo in &fixup_offsets {
-                        if fo >= prev && fo < atom_end {
-                            if fo > prev {
-                                pieces_of_bucket[bi].push(Piece {
-                                    file: obj.file,
-                                    in_sect: si,
-                                    in_range: in_sect.data.start + prev..in_sect.data.start + fo,
-                                    offset: 0,
-                                    size: fo - prev,
-                                    align_log2: piece_align_log2,
-                                    zerofill: false,
-                                    common_name: None,
-                                    patches: Vec::new(),
-                                    fixup_slots: Vec::new(),
-                                    synth: None,
-                                });
+                        if fo >= atom_start && fo < atom_end {
+                            let aligned_start = fo & !7u64;
+                            let window_end = (fo + 8).min(atom_end);
+                            if let Some(last) = windows.last_mut() {
+                                if aligned_start <= last.1 {
+                                    last.1 = last.1.max(window_end);
+                                } else {
+                                    windows.push((aligned_start, window_end));
+                                }
+                            } else {
+                                windows.push((aligned_start, window_end));
                             }
-                            let piece_size = 8u64.min(atom_end - fo);
+                        }
+                    }
+                    let mut prev = atom_start;
+                    for (win_start, win_end) in windows {
+                        if win_start > prev {
                             pieces_of_bucket[bi].push(Piece {
                                 file: obj.file,
                                 in_sect: si,
-                                in_range: in_sect.data.start + fo..in_sect.data.start + fo + piece_size,
+                                in_range: in_sect.data.start + prev..in_sect.data.start + win_start,
                                 offset: 0,
-                                size: piece_size,
+                                size: win_start - prev,
                                 align_log2: piece_align_log2,
                                 zerofill: false,
                                 common_name: None,
@@ -5166,8 +5183,22 @@ fn build_bucket_pieces(
                                 fixup_slots: Vec::new(),
                                 synth: None,
                             });
-                            prev = fo + piece_size;
                         }
+                        let piece_size = win_end - win_start;
+                        pieces_of_bucket[bi].push(Piece {
+                            file: obj.file,
+                            in_sect: si,
+                            in_range: in_sect.data.start + win_start..in_sect.data.start + win_end,
+                            offset: 0,
+                            size: piece_size,
+                            align_log2: piece_align_log2.max(3),
+                            zerofill: false,
+                            common_name: None,
+                            patches: Vec::new(),
+                            fixup_slots: Vec::new(),
+                            synth: None,
+                        });
+                        prev = win_end;
                     }
                     if prev < atom_end {
                         pieces_of_bucket[bi].push(Piece {
@@ -5208,44 +5239,42 @@ fn build_bucket_pieces(
                 .iter()
                 .filter(|p| p.file == obj.file && p.in_sect == si)
                 .count();
-            if section_piece_count == 0 && has_unsigned_relocs {
+            if section_piece_count == 0 && has_chained_fixup_relocs {
                 let fixup_offsets: Vec<u64> = in_sect
                     .relocs
                     .iter()
-                    .filter(|r| r.kind == RelocKind::Unsigned && r.length_log2 == 3)
+                    .filter(|r| {
+                        matches!(r.kind, RelocKind::PointerToGot)
+                            || (r.kind == RelocKind::Unsigned && r.length_log2 == 3)
+                    })
                     .map(|r| u64::from(r.offset))
                     .collect();
-                if !fixup_offsets.is_empty() {
-                    eprintln!("[PGR_DEBUG_FIXUP6] Fallback whole-section: file={:?} si={} has {} 64-bit UNSIGNED relocs at offsets: {:?}", obj.file, si, fixup_offsets.len(), fixup_offsets);
-                }
-                let mut fixup_offsets = fixup_offsets;
-                fixup_offsets.sort_unstable();
-                fixup_offsets.dedup();
-                let mut prev_end = 0u64;
+                // Build 8-byte-aligned windows for each chained fixup.
+                let mut windows: Vec<(u64, u64)> = Vec::new();
                 for &fo in &fixup_offsets {
-                    if fo >= prev_end && fo < in_sect.size {
-                        if fo > prev_end {
-                            pieces_of_bucket[bi].push(Piece {
-                                file: obj.file,
-                                in_sect: si,
-                                in_range: in_sect.data.start + prev_end..in_sect.data.start + fo,
-                                offset: 0,
-                                size: fo - prev_end,
-                                align_log2: piece_align_log2,
-                                zerofill: false,
-                                common_name: None,
-                                patches: Vec::new(),
-                                fixup_slots: Vec::new(),
-                                synth: None,
-                            });
+                    if fo < in_sect.size {
+                        let aligned_start = fo & !7u64;
+                        let window_end = (fo + 8).min(in_sect.size);
+                        if let Some(last) = windows.last_mut() {
+                            if aligned_start <= last.1 {
+                                last.1 = last.1.max(window_end);
+                            } else {
+                                windows.push((aligned_start, window_end));
+                            }
+                        } else {
+                            windows.push((aligned_start, window_end));
                         }
-                        let piece_size = 8u64.min(in_sect.size - fo);
+                    }
+                }
+                let mut prev_end = 0u64;
+                for (win_start, win_end) in windows {
+                    if win_start > prev_end {
                         pieces_of_bucket[bi].push(Piece {
                             file: obj.file,
                             in_sect: si,
-                            in_range: in_sect.data.start + fo..in_sect.data.start + fo + piece_size,
+                            in_range: in_sect.data.start + prev_end..in_sect.data.start + win_start,
                             offset: 0,
-                            size: piece_size,
+                            size: win_start - prev_end,
                             align_log2: piece_align_log2,
                             zerofill: false,
                             common_name: None,
@@ -5253,8 +5282,22 @@ fn build_bucket_pieces(
                             fixup_slots: Vec::new(),
                             synth: None,
                         });
-                        prev_end = fo + piece_size;
                     }
+                    let piece_size = win_end - win_start;
+                    pieces_of_bucket[bi].push(Piece {
+                        file: obj.file,
+                        in_sect: si,
+                        in_range: in_sect.data.start + win_start..in_sect.data.start + win_end,
+                        offset: 0,
+                        size: piece_size,
+                        align_log2: piece_align_log2.max(3),
+                        zerofill: false,
+                        common_name: None,
+                        patches: Vec::new(),
+                        fixup_slots: Vec::new(),
+                        synth: None,
+                    });
+                    prev_end = win_end;
                 }
                 if prev_end < in_sect.size {
                     pieces_of_bucket[bi].push(Piece {

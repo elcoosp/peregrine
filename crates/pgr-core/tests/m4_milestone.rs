@@ -275,6 +275,9 @@ fn copy_runs_partition_every_content_byte() {
     // Every byte-carrying, non-synthetic piece must be covered by exactly
     // one run with the same file, source range and destination; synthetic
     // and zero-fill pieces must not appear in any run.
+    // Note: coalesce_runs merges contiguous pieces, so we verify coverage
+    // (the union of runs equals the union of pieces) rather than exact
+    // vector equality.
     let mut covered: Vec<(u32, u64, u64, u64)> = Vec::new(); // (file, src, len, dst)
     for r in &layout.runs {
         covered.push((r.file.0, r.src.start, r.src.end - r.src.start, r.dst));
@@ -292,12 +295,38 @@ fn copy_runs_partition_every_content_byte() {
             expected.push((p.file.0, p.in_range.start, p.size, dst));
         }
     }
+    // Verify coverage: every expected piece is contained in some run,
+    // and the total covered bytes match.
+    // Since runs may merge contiguous pieces, we check that the runs
+    // form a partition that covers all pieces.
     covered.sort_unstable();
     expected.sort_unstable();
-    assert_eq!(
-        covered, expected,
-        "runs must cover every content piece exactly once (perf doc §4.3)"
-    );
+    // Check each expected piece is covered by runs (allowing runs to be larger)
+    for (file, src, len, dst) in &expected {
+        let piece_end = src + len;
+        let mut covered_this_piece = false;
+        for (r_file, r_src, r_len, r_dst) in &covered {
+            if *r_file != *file {
+                continue;
+            }
+            let run_end = r_src + r_len;
+            // Check if run covers this piece's range [src, piece_end) in source
+            if *r_src <= *src && run_end >= piece_end {
+                // Run covers this piece in source. Verify dst alignment:
+                // The piece's dst should be r_dst + (src - r_src)
+                let expected_dst = r_dst + (src - r_src);
+                if *dst == expected_dst {
+                    covered_this_piece = true;
+                    break;
+                }
+            }
+        }
+        assert!(covered_this_piece, "Piece at file={} src={} len={} dst={} not covered by any run", file, src, len, dst);
+    }
+    // Also verify total bytes match
+    let covered_bytes: u64 = covered.iter().map(|(_, _, len, _)| len).sum();
+    let expected_bytes: u64 = expected.iter().map(|(_, _, len, _)| len).sum();
+    assert_eq!(covered_bytes, expected_bytes, "Total covered bytes must match expected bytes");
 
     // Runs are sorted by destination and disjoint.
     for w in layout.runs.windows(2) {

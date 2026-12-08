@@ -2952,7 +2952,7 @@ fn resolve_linker_options(
                 {
                     scan_dylib(&path, &bytes)?
                 } else {
-                    i += 2;
+                    i += 1;
                     continue;
                 };
                 dylibs.push(dylib);
