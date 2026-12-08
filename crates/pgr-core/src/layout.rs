@@ -1425,6 +1425,13 @@ pub enum PatchOp {
         /// The resolved 64-bit value.
         value: u64,
     },
+    /// 4-byte absolute write (for 32-bit UNSIGNED relocations).
+    Write32 {
+        /// Patch position, piece-relative.
+        in_offset: u32,
+        /// The resolved 32-bit value.
+        value: u32,
+    },
     /// 4-byte signed displacement write (the `x86_64` rel32 forms —
     /// `BRANCH`/`SIGNED`/GOT/TLV disp32 patches and 4-byte subtractor
     /// results; M10 rung 5 slice 3).
@@ -1434,6 +1441,19 @@ pub enum PatchOp {
         /// The resolved signed displacement.
         value: i64,
     },
+}
+
+impl PatchOp {
+    fn offset_mut(&mut self) -> &mut u32 {
+        match self {
+            Self::Adrp { in_offset, .. }
+            | Self::PageOff12 { in_offset, .. }
+            | Self::Branch26 { in_offset, .. }
+            | Self::Write64 { in_offset, .. }
+            | Self::Write32 { in_offset, .. }
+            | Self::Disp32 { in_offset, .. } => in_offset,
+        }
+    }
 }
 
 /// One contribution to an output section: a whole input section (M1) or a
@@ -1862,10 +1882,15 @@ fn scan_needs(
 ) -> Result<SynthNeeds, LinkError> {
     let mut needs = SynthNeeds::default();
     for obj in objects {
-        eprintln!("[PGR_DEBUG] scan_needs: processing object {}", obj.name);
         for (si, in_sect) in obj.sections.iter().enumerate() {
-            eprintln!("[PGR_DEBUG] scan_needs:   section {} relocs={}", in_sect.name, in_sect.relocs.len());
             for r in &in_sect.relocs {
+                // Debug: trace all Branch26 relocations for StateObject
+                if matches!(r.kind, RelocKind::Branch26) {
+                    let name = interner.name(match r.target { RelocTarget::Extern(id) => id, _ => continue });
+                    if name.contains("StateObject") && name.contains("projectedValue") {
+                        eprintln!("[PGR_DEBUG_STUB] Found Branch26 for projectedValue: {} (file={}, si={}, offset={:#x})", name, obj.name, si, r.offset);
+                    }
+                }
                 // Dead atoms contribute nothing (M5/D12): their references
                 // synthesize no slots and reject nothing. O(log atoms).
                 if live.is_active() {
@@ -1874,7 +1899,13 @@ fn scan_needs(
                         let idx = ranges
                             .partition_point(|range| range.start <= u64::from(r.offset))
                             .saturating_sub(1);
-                        if live.is_atom_dead(obj.file.0, si, ranges[idx].start) {
+                        let atom_start = ranges[idx].start;
+                        let is_dead = live.is_atom_dead(obj.file.0, si, atom_start);
+                        if is_dead {
+                            let name = interner.name(match r.target { RelocTarget::Extern(id) => id, _ => continue });
+                            if name.contains("StateObject") && name.contains("projectedValue") {
+                                eprintln!("[PGR_DEBUG_STUB] SKIPPING dead atom: {} (file={}, si={}, offset={:#x}, atom_start={:#x})", name, obj.name, si, r.offset, atom_start);
+                            }
                             continue;
                         }
                     }
@@ -1882,6 +1913,10 @@ fn scan_needs(
                 let RelocTarget::Extern(id) = r.target else {
                     continue;
                 };
+                let name = interner.name(id);
+                if name.contains("StateObject") && name.contains("projectedValue") {
+                    eprintln!("[PGR_DEBUG_STUB] Checking def for: {} -> res.def={:?}", name, res.def(id).is_some());
+                }
                 if res.def(id).is_some() {
                     // Locally defined: GOT-kind relocs still demand a slot
                     // (a rebase into the slot); page/branch relocs patch
@@ -1986,12 +2021,14 @@ fn scan_needs(
                         // already; nothing to synthesize.
                         continue;
                     }
-                    eprintln!("[PGR_DEBUG] scan_needs: synthesizing stub for Branch26 to symbol without dylib ordinal: {}", interner.name(id));
                     // Fall through to synthesize stub for Branch26.
                 }
                 match r.kind {
                     RelocKind::Branch26 => {
-                        eprintln!("[PGR_DEBUG] scan_needs: push_stub for {}", interner.name(id));
+                        let name = interner.name(id);
+                        if name.contains("SwiftUI") || name.contains("StateObject") {
+                            eprintln!("[PGR_DEBUG_STUB] push_stub for Branch26: {} (file={}, si={}, offset={:#x})", name, obj.name, si, r.offset);
+                        }
                         needs.push_stub(id);
                     }
                     RelocKind::GotLoadPage21 { .. }
@@ -2105,7 +2142,9 @@ fn scan_branch_overflow(
             if delta.abs() <= crate::thunks::BRANCH26_RANGE {
                 continue;
             }
-            let site = (fp.piece.file.0, fp.piece.in_sect, *in_offset);
+            let sect_start = objects[fp.piece.file.0 as usize].sections[fp.piece.in_sect].data.start;
+            let sect_off = (fp.piece.in_range.start - sect_start) + u64::from(*in_offset);
+            let site = (fp.piece.file.0, fp.piece.in_sect, sect_off as u32);
             if planned.iter().any(|v| v.site == site) || specs.iter().any(|v| v.site == site) {
                 return Err(LinkError::Layout {
                     message: format!(
@@ -2135,7 +2174,7 @@ fn scan_branch_overflow(
             let reloc = obj
                 .sections
                 .get(fp.piece.in_sect)
-                .and_then(|s| s.relocs.iter().find(|r| r.offset == *in_offset))
+                .and_then(|s| s.relocs.iter().find(|r| u64::from(r.offset) == sect_off))
                 .ok_or(LinkError::Internal {
                     message: "overflow site relocation missing".into(),
                 })?;
@@ -3851,8 +3890,12 @@ pub fn layout(
         let mut slots: Vec<FixupSlot> = Vec::new();
         for fp in &state.flat {
             for (off, kind) in &fp.piece.fixup_slots {
+                let vaddr = fp.addr + u64::from(*off);
+                if vaddr % 8 != 0 {
+                    eprintln!("[PGR_DEBUG_FIXUP2] Unaligned fixup in piece: piece.file={:?}, piece.in_sect={}, piece.in_range={:?}, fp.addr={:#x}, off={}, vaddr={:#x}, kind={:?}", fp.piece.file, fp.piece.in_sect, fp.piece.in_range, fp.addr, off, vaddr, kind);
+                }
                 slots.push(FixupSlot {
-                    vaddr: fp.addr + u64::from(*off),
+                    vaddr,
                     kind: *kind,
                 });
             }
@@ -4864,6 +4907,15 @@ fn build_bucket_pieces(
             if bi == usize::MAX {
                 continue;
             }
+            // Chained fixups require 8-byte slot alignment. If this section has
+            // any UNSIGNED relocations (which become chained fixups), ensure
+            // pieces get at least 8-byte alignment.
+            let has_unsigned_relocs = in_sect.relocs.iter().any(|r| r.kind == RelocKind::Unsigned);
+            let piece_align_log2 = if has_unsigned_relocs {
+                in_sect.align_log2.max(3)
+            } else {
+                in_sect.align_log2
+            };
             // D4 while the M41 decision holds: the mergeable literal
             // sections (cstring + 4/8/16-byte literals, M131) collect one
             // instance per atom; the bucket's pieces are the canonical
@@ -4872,6 +4924,17 @@ fn build_bucket_pieces(
             // paths below — the verbatim pass-through.
             let is_literal = dedup && !in_sect.zerofill && is_literal_section(in_sect.flags);
             if is_literal {
+                if has_unsigned_relocs {
+                    let fixup_offsets: Vec<u64> = in_sect
+                        .relocs
+                        .iter()
+                        .filter(|r| r.kind == RelocKind::Unsigned && r.length_log2 == 3)
+                        .map(|r| u64::from(r.offset))
+                        .collect();
+                    if !fixup_offsets.is_empty() {
+                        eprintln!("[PGR_DEBUG_FIXUP5] Literal path: file={:?} si={} has {} 64-bit UNSIGNED relocs at offsets: {:?}", obj.file, si, fixup_offsets.len(), fixup_offsets);
+                    }
+                }
                 // D4: collect this section's literal instances; the bucket's
                 // pieces are the canonical (first live) copy of each unique
                 // content (a string for cstrings, a fixed-width value for
@@ -4936,7 +4999,7 @@ fn build_bucket_pieces(
                                 ..in_sect.data.start + range.end,
                             offset: 0,
                             size: range.end - range.start,
-                            align_log2: in_sect.align_log2,
+                            align_log2: piece_align_log2,
                             zerofill: false,
                             common_name: None,
                             patches: Vec::new(),
@@ -4961,38 +5024,261 @@ fn build_bucket_pieces(
                 || cstring_rank_active && in_sect.flags & SECTION_TYPE_MASK == S_CSTRING_LITERALS
                 || (!fold.is_empty() && in_sect.flags & S_ATTR_PURE_INSTRUCTIONS != 0);
             if in_sect.zerofill || !atom_granular {
-                pieces_of_bucket[bi].push(Piece {
-                    file: obj.file,
-                    in_sect: si,
-                    in_range: in_sect.data.clone(),
-                    offset: 0,
-                    size: in_sect.size,
-                    align_log2: in_sect.align_log2,
-                    zerofill: false,
-                    common_name: None,
-                    patches: Vec::new(),
-                    fixup_slots: Vec::new(),
-                    synth: None,
-                });
+                if has_unsigned_relocs {
+                    let fixup_offsets: Vec<u64> = in_sect
+                        .relocs
+                        .iter()
+                        .filter(|r| r.kind == RelocKind::Unsigned && r.length_log2 == 3)
+                        .map(|r| u64::from(r.offset))
+                        .collect();
+                    if !fixup_offsets.is_empty() {
+                        eprintln!("[PGR_DEBUG_FIXUP4] Whole-section path: file={:?} si={} has {} 64-bit UNSIGNED relocs at offsets: {:?}", obj.file, si, fixup_offsets.len(), fixup_offsets);
+                    }
+                    let mut fixup_offsets = fixup_offsets;
+                    fixup_offsets.sort_unstable();
+                    fixup_offsets.dedup();
+                    let mut prev_end = 0u64;
+                    for &fo in &fixup_offsets {
+                        if fo >= prev_end && fo < in_sect.size {
+                            if fo > prev_end {
+                                pieces_of_bucket[bi].push(Piece {
+                                    file: obj.file,
+                                    in_sect: si,
+                                    in_range: in_sect.data.start + prev_end..in_sect.data.start + fo,
+                                    offset: 0,
+                                    size: fo - prev_end,
+                                    align_log2: piece_align_log2,
+                                    zerofill: false,
+                                    common_name: None,
+                                    patches: Vec::new(),
+                                    fixup_slots: Vec::new(),
+                                    synth: None,
+                                });
+                            }
+                            let piece_size = 8u64.min(in_sect.size - fo);
+                            pieces_of_bucket[bi].push(Piece {
+                                file: obj.file,
+                                in_sect: si,
+                                in_range: in_sect.data.start + fo..in_sect.data.start + fo + piece_size,
+                                offset: 0,
+                                size: piece_size,
+                                align_log2: piece_align_log2,
+                                zerofill: false,
+                                common_name: None,
+                                patches: Vec::new(),
+                                fixup_slots: Vec::new(),
+                                synth: None,
+                            });
+                            prev_end = fo + piece_size;
+                        }
+                    }
+                    if prev_end < in_sect.size {
+                        pieces_of_bucket[bi].push(Piece {
+                            file: obj.file,
+                            in_sect: si,
+                            in_range: in_sect.data.start + prev_end..in_sect.data.start + in_sect.size,
+                            offset: 0,
+                            size: in_sect.size - prev_end,
+                            align_log2: piece_align_log2,
+                            zerofill: false,
+                            common_name: None,
+                            patches: Vec::new(),
+                            fixup_slots: Vec::new(),
+                            synth: None,
+                        });
+                    }
+                } else {
+                    pieces_of_bucket[bi].push(Piece {
+                        file: obj.file,
+                        in_sect: si,
+                        in_range: in_sect.data.clone(),
+                        offset: 0,
+                        size: in_sect.size,
+                        align_log2: piece_align_log2,
+                        zerofill: false,
+                        common_name: None,
+                        patches: Vec::new(),
+                        fixup_slots: Vec::new(),
+                        synth: None,
+                    });
+                }
                 continue;
             }
             // Atom granularity: one piece per live atom (D1 splits at
             // symbol boundaries; other objects stay whole-section). M6 ICF:
             // folded atoms leave the layout; their symbols resolve to the
             // canonical copy through the fold map.
+            // For sections with 64-bit UNSIGNED relocations, further split
+            // atoms at fixup slot offsets so each slot lands at piece start
+            // (8-byte aligned).
+            let fixup_offsets: Vec<u64> = if has_unsigned_relocs {
+                let fos: Vec<u64> = in_sect
+                    .relocs
+                    .iter()
+                    .filter(|r| r.kind == RelocKind::Unsigned && r.length_log2 == 3)
+                    .map(|r| u64::from(r.offset))
+                    .collect();
+                if !fos.is_empty() {
+                    eprintln!("[PGR_DEBUG_FIXUP3] Section file={:?} si={} has {} 64-bit UNSIGNED relocs at offsets: {:?}", obj.file, si, fos.len(), fos);
+                }
+                fos
+            } else {
+                Vec::new()
+            };
             for range in obj.atoms_of(si) {
                 if live.is_atom_dead(obj.file.0, si, range.start)
                     || fold.is_folded(obj.file.0, si, range.start)
                 {
                     continue;
                 }
+                let atom_start = range.start;
+                let atom_end = range.end;
+                if !fixup_offsets.is_empty() {
+                    let mut prev = atom_start;
+                    for &fo in &fixup_offsets {
+                        if fo >= prev && fo < atom_end {
+                            if fo > prev {
+                                pieces_of_bucket[bi].push(Piece {
+                                    file: obj.file,
+                                    in_sect: si,
+                                    in_range: in_sect.data.start + prev..in_sect.data.start + fo,
+                                    offset: 0,
+                                    size: fo - prev,
+                                    align_log2: piece_align_log2,
+                                    zerofill: false,
+                                    common_name: None,
+                                    patches: Vec::new(),
+                                    fixup_slots: Vec::new(),
+                                    synth: None,
+                                });
+                            }
+                            let piece_size = 8u64.min(atom_end - fo);
+                            pieces_of_bucket[bi].push(Piece {
+                                file: obj.file,
+                                in_sect: si,
+                                in_range: in_sect.data.start + fo..in_sect.data.start + fo + piece_size,
+                                offset: 0,
+                                size: piece_size,
+                                align_log2: piece_align_log2,
+                                zerofill: false,
+                                common_name: None,
+                                patches: Vec::new(),
+                                fixup_slots: Vec::new(),
+                                synth: None,
+                            });
+                            prev = fo + piece_size;
+                        }
+                    }
+                    if prev < atom_end {
+                        pieces_of_bucket[bi].push(Piece {
+                            file: obj.file,
+                            in_sect: si,
+                            in_range: in_sect.data.start + prev..in_sect.data.start + atom_end,
+                            offset: 0,
+                            size: atom_end - prev,
+                            align_log2: piece_align_log2,
+                            zerofill: false,
+                            common_name: None,
+                            patches: Vec::new(),
+                            fixup_slots: Vec::new(),
+                            synth: None,
+                        });
+                    }
+                } else {
+                    pieces_of_bucket[bi].push(Piece {
+                        file: obj.file,
+                        in_sect: si,
+                        in_range: in_sect.data.start + range.start..in_sect.data.start + range.end,
+                        offset: 0,
+                        size: range.end - range.start,
+                        align_log2: piece_align_log2,
+                        zerofill: false,
+                        common_name: None,
+                        patches: Vec::new(),
+                        fixup_slots: Vec::new(),
+                        synth: None,
+                    });
+                }
+            }
+            // Fallback: if atom granularity was enabled but no pieces were
+            // created (no live atoms in this section), emit whole-section
+            // pieces with fixup splitting so the section gets placed and
+            // its relocations are handled.
+            let section_piece_count = pieces_of_bucket[bi]
+                .iter()
+                .filter(|p| p.file == obj.file && p.in_sect == si)
+                .count();
+            if section_piece_count == 0 && has_unsigned_relocs {
+                let fixup_offsets: Vec<u64> = in_sect
+                    .relocs
+                    .iter()
+                    .filter(|r| r.kind == RelocKind::Unsigned && r.length_log2 == 3)
+                    .map(|r| u64::from(r.offset))
+                    .collect();
+                if !fixup_offsets.is_empty() {
+                    eprintln!("[PGR_DEBUG_FIXUP6] Fallback whole-section: file={:?} si={} has {} 64-bit UNSIGNED relocs at offsets: {:?}", obj.file, si, fixup_offsets.len(), fixup_offsets);
+                }
+                let mut fixup_offsets = fixup_offsets;
+                fixup_offsets.sort_unstable();
+                fixup_offsets.dedup();
+                let mut prev_end = 0u64;
+                for &fo in &fixup_offsets {
+                    if fo >= prev_end && fo < in_sect.size {
+                        if fo > prev_end {
+                            pieces_of_bucket[bi].push(Piece {
+                                file: obj.file,
+                                in_sect: si,
+                                in_range: in_sect.data.start + prev_end..in_sect.data.start + fo,
+                                offset: 0,
+                                size: fo - prev_end,
+                                align_log2: piece_align_log2,
+                                zerofill: false,
+                                common_name: None,
+                                patches: Vec::new(),
+                                fixup_slots: Vec::new(),
+                                synth: None,
+                            });
+                        }
+                        let piece_size = 8u64.min(in_sect.size - fo);
+                        pieces_of_bucket[bi].push(Piece {
+                            file: obj.file,
+                            in_sect: si,
+                            in_range: in_sect.data.start + fo..in_sect.data.start + fo + piece_size,
+                            offset: 0,
+                            size: piece_size,
+                            align_log2: piece_align_log2,
+                            zerofill: false,
+                            common_name: None,
+                            patches: Vec::new(),
+                            fixup_slots: Vec::new(),
+                            synth: None,
+                        });
+                        prev_end = fo + piece_size;
+                    }
+                }
+                if prev_end < in_sect.size {
+                    pieces_of_bucket[bi].push(Piece {
+                        file: obj.file,
+                        in_sect: si,
+                        in_range: in_sect.data.start + prev_end..in_sect.data.start + in_sect.size,
+                        offset: 0,
+                        size: in_sect.size - prev_end,
+                        align_log2: piece_align_log2,
+                        zerofill: false,
+                        common_name: None,
+                        patches: Vec::new(),
+                        fixup_slots: Vec::new(),
+                        synth: None,
+                    });
+                }
+            } else if section_piece_count == 0 {
                 pieces_of_bucket[bi].push(Piece {
                     file: obj.file,
                     in_sect: si,
-                    in_range: in_sect.data.start + range.start..in_sect.data.start + range.end,
+                    in_range: in_sect.data.clone(),
                     offset: 0,
-                    size: range.end - range.start,
-                    align_log2: in_sect.align_log2,
+                    size: in_sect.size,
+                    align_log2: piece_align_log2,
                     zerofill: false,
                     common_name: None,
                     patches: Vec::new(),
@@ -5213,7 +5499,12 @@ fn place(
         .iter()
         .position(|(seg, name, _, _)| seg == "__TEXT" && name == "__stubs")
     {
+        eprintln!("[PGR_DEBUG_STUB] Creating __stubs pieces: {} stubs needed", needs.stubs.len());
         for id in &needs.stubs {
+            let name = interner.name(*id);
+            if name.contains("SwiftUI") || name.contains("StateObject") {
+                eprintln!("[PGR_DEBUG_STUB] Creating stub piece for: {}", name);
+            }
             pieces_of_bucket[bi].push(Piece {
                 file: FileId(u32::MAX),
                 in_sect: usize::MAX,
@@ -5636,6 +5927,10 @@ fn place(
                         got_slot_addr.insert(name.0, addr);
                     }
                     SynthKind::StubSlot { name } => {
+                        let sym_name = interner.name(name);
+                        if sym_name.contains("SwiftUI") || sym_name.contains("StateObject") {
+                            eprintln!("[PGR_DEBUG_STUB] stub_addr insert: {} -> {:#x}", sym_name, addr);
+                        }
                         stub_addr.insert(name.0, addr);
                     }
                     // M6/D-R3: record the objc-stub and methname piece
@@ -6080,6 +6375,11 @@ fn resolve_all(
                     message: "piece file missing".into(),
                 })?;
                 let in_sect = &obj.sections[in_sect_idx];
+                let piece_start = {
+                    let p = &state.flat[fp_idx].piece;
+                    p.in_range.start - in_sect.data.start
+                };
+                let piece_end = piece_start + state.flat[fp_idx].piece.size;
                 let space = AddrSpace {
                     got_slot_addr: &state.got_slot_addr,
                     stub_addr: &state.stub_addr,
@@ -6092,16 +6392,29 @@ fn resolve_all(
                     veneer_of: &state.veneer_addr_of,
                 };
                 for r in &in_sect.relocs {
+                    let off = u64::from(r.offset);
+                    if off < piece_start || off >= piece_end {
+                        continue;
+                    }
                     resolve_reloc(
                         obj,
                         in_sect_idx,
                         in_sect,
                         r,
-                        addr,
+                        addr - piece_start,
                         &space,
                         &mut patches,
                         &mut slots,
                     )?;
+                }
+                let delta = u32::try_from(piece_start).map_err(|_| LinkError::Internal {
+                    message: "piece start beyond u32".into(),
+                })?;
+                for op in &mut patches {
+                    *op.offset_mut() -= delta;
+                }
+                for (off, _) in &mut slots {
+                    *off -= delta;
                 }
             }
         }
@@ -6327,12 +6640,28 @@ fn resolve_reloc(
                     .ok_or(LinkError::Layout {
                         message: "fixup target overflow".into(),
                     })?;
-                slots.push((
-                    r.offset,
-                    FixupKind::Rebase {
-                        target_vaddr: value as u64,
-                    },
-                ));
+                if r.length_log2 == 3 {
+                    // 64-bit absolute pointer → chained fixup (rebase).
+                    slots.push((
+                        r.offset,
+                        FixupKind::Rebase {
+                            target_vaddr: value as u64,
+                        },
+                    ));
+                } else if r.length_log2 == 2 {
+                    // 32-bit absolute pointer → in-place patch.
+                    patches.push(PatchOp::Write32 {
+                        in_offset: r.offset,
+                        value: value as u32,
+                    });
+                } else {
+                    return Err(LinkError::Layout {
+                        message: format!(
+                            "UNSIGNED relocation has unsupported length_log2={}",
+                            r.length_log2
+                        ),
+                    });
+                }
             } else {
                 // External (dylib export or dynamic lookup): chained
                 // bind. The full addend travels in the import entry /
@@ -6342,15 +6671,36 @@ fn resolve_reloc(
                         message: "section target without an address".into(),
                     });
                 };
-                slots.push((
-                    r.offset,
-                    FixupKind::Bind {
-                        lib_ordinal: bind_lib_ordinal(id, space)?,
-                        name: id,
-                        addend,
-                        weak: false,
-                    },
-                ));
+                if r.length_log2 == 3 {
+                    // 64-bit external pointer → chained bind.
+                    slots.push((
+                        r.offset,
+                        FixupKind::Bind {
+                            lib_ordinal: bind_lib_ordinal(id, space)?,
+                            name: id,
+                            addend,
+                            weak: false,
+                        },
+                    ));
+                } else if r.length_log2 == 2 {
+                    // 32-bit external pointer → refuse (chained fixups are 64-bit
+                    // only; GOT-indirect via load pair would be needed but is not
+                    // implemented for 32-bit absolute).
+                    return Err(LinkError::Layout {
+                        message: format!(
+                            "32-bit UNSIGNED relocation to external symbol {:?} not supported; \
+                             chained fixups require 64-bit pointers",
+                            space.interner.name(id)
+                        ),
+                    });
+                } else {
+                    return Err(LinkError::Layout {
+                        message: format!(
+                            "UNSIGNED relocation has unsupported length_log2={}",
+                            r.length_log2
+                        ),
+                    });
+                }
             }
         }
         RelocKind::Page21 { addend } => {

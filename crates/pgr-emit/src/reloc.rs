@@ -97,6 +97,18 @@ pub fn apply(buf: &mut [u8], op: &PatchOp, at: u64) -> Result<(), EmitError> {
             };
             dst.copy_from_slice(&value.to_le_bytes());
         }
+        PatchOp::Write32 {
+            in_offset: _,
+            value,
+        } => {
+            let end = at + 4;
+            let Some(dst) = buf.get_mut(at as usize..end as usize) else {
+                return Err(EmitError::Internal {
+                    message: format!("write32 patch at {at:#x} leaves the output buffer"),
+                });
+            };
+            dst.copy_from_slice(&value.to_le_bytes());
+        }
         PatchOp::Disp32 {
             in_offset: _,
             value,

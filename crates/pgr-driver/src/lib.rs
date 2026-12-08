@@ -954,14 +954,28 @@ impl ProbeCache {
 ///
 /// # Errors
 /// [`DriverError::Io`] when the hit exists but cannot be read.
+use std::collections::HashMap;
+
+type LibResolveCache = HashMap<String, Option<(String, Vec<u8>)>>;
+
 fn resolve_lib_with(
     name: &str,
     lib_dirs: &[String],
     order: opts::SearchOrder,
     not_found: &mut Vec<String>,
     probe: Option<&ProbeCache>,
+    mut resolve_cache: Option<&mut LibResolveCache>,
 ) -> Result<Option<(String, Vec<u8>)>, DriverError> {
     let debug = std::env::var("PGR_DEBUG_RESOLVE").is_ok();
+    let cache_key = format!("{}:{}:{:?}", name, lib_dirs.join(","), order);
+    if let Some(ref mut cache) = resolve_cache {
+        if let Some(cached) = cache.get(&cache_key) {
+            if debug {
+                eprintln!("[PGR_DEBUG] resolve_lib_with '{}' CACHED: {:?}", name, cached.as_ref().map(|(p, _)| p));
+            }
+            return Ok(cached.clone());
+        }
+    }
     let candidates = [
         "lib".to_owned() + name + ".tbd",
         name.to_owned() + ".tbd",
@@ -970,8 +984,6 @@ fn resolve_lib_with(
         "lib".to_owned() + name + ".a",
         name.to_owned() + ".a",
     ];
-    // M135: the two walks (see [`resolve_lib`] — the split is the
-    // restore's own shape).
     let rounds: [&[String]; 2] = match order {
         opts::SearchOrder::PathsFirst => [&candidates, &[]],
         opts::SearchOrder::DylibsFirst => [&candidates[..4], &candidates[4..]],
@@ -1002,26 +1014,31 @@ fn resolve_lib_with(
     } else {
         grid.iter().map(|(_, p)| stats(p)).collect()
     };
-    // The canonical walk: the pick is the first hit in probe order; the
-    // misses ride the record in the same order (the rows are the
-    // search's own story, one per attempt).
     for (i, (_, p)) in grid.iter().enumerate() {
         if exists[i] {
             let bytes = std::fs::read(p).map_err(|source| DriverError::Io {
                 path: p.display().to_string(),
                 source,
             })?;
+            let result = Some((p.display().to_string(), bytes));
             if debug {
                 eprintln!("[PGR_DEBUG] resolve_lib_with '{}' FOUND: {}", name, p.display());
             }
-            return Ok(Some((p.display().to_string(), bytes)));
+            if let Some(ref mut cache) = resolve_cache {
+                cache.insert(cache_key, result.clone());
+            }
+            return Ok(result);
         }
         not_found.push(p.display().to_string());
     }
     if debug {
         eprintln!("[PGR_DEBUG] resolve_lib_with '{}' NOT FOUND", name);
     }
-    Ok(None)
+    let result = None;
+    if let Some(ref mut cache) = resolve_cache {
+        cache.insert(cache_key, result.clone());
+    }
+    Ok(result)
 }
 
 /// The D6 probe's window: the first bytes of an input, read to dispatch
@@ -1330,18 +1347,45 @@ fn link_to_image_recorded(
         }
     }
     if !all_linker_options.is_empty() {
+        // Deduplicate linker options while preserving order and keeping
+        // -framework/-l pairs together. Multiple object files may embed
+        // the same LC_LINKER_OPTION; resolving each duplicate wastes time.
+        let mut deduped = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut i = 0;
+        while i < all_linker_options.len() {
+            let opt = &all_linker_options[i];
+            let key = if opt == "-framework" && i + 1 < all_linker_options.len() {
+                format!("-framework\0{}", all_linker_options[i + 1])
+            } else if opt.starts_with("-l") {
+                opt.clone()
+            } else {
+                opt.clone()
+            };
+            if seen.insert(key.clone()) {
+                deduped.push(opt.clone());
+                if opt == "-framework" && i + 1 < all_linker_options.len() {
+                    deduped.push(all_linker_options[i + 1].clone());
+                }
+            }
+            if opt == "-framework" && i + 1 < all_linker_options.len() {
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
         let lib_dirs = opts::effective_lib_dirs(&opts.lib_dirs, &opts.syslibroots);
         let framework_dirs = opts::effective_framework_dirs(&opts.framework_dirs, &opts.syslibroots);
         // DEBUG: print search dirs
         if std::env::var("PGR_DEBUG_RESOLVE").is_ok() {
             eprintln!("[PGR_DEBUG] lib_dirs: {:?}", lib_dirs);
             eprintln!("[PGR_DEBUG] framework_dirs: {:?}", framework_dirs);
-            eprintln!("[PGR_DEBUG] all_linker_options: {:?}", all_linker_options);
+            eprintln!("[PGR_DEBUG] all_linker_options (deduped): {:?}", deduped);
         }
         let probe_cache = ProbeCache::default();
         let cpu = opts.config.cpu;
         let extra_dylibs = resolve_linker_options(
-            &all_linker_options,
+            &deduped,
             &lib_dirs,
             &framework_dirs,
             opts.search_order,
@@ -1351,17 +1395,19 @@ fn link_to_image_recorded(
             &probe_cache,
             cpu,
         )?;
-        // Deduplicate dylibs by install_name to avoid blowing up the load
-        // command size (many LC_LINKER_OPTION entries reference the same
-        // libraries).
-        let mut seen = std::collections::HashSet::new();
-        let mut deduped = Vec::new();
+        // Deduplicate the union of explicit and autolinked dylibs by canonical
+        // install_name: ld64 emits one LC_LOAD_DYLIB per install_name.
+        let mut seen: std::collections::HashSet<String> = prepared
+            .config
+            .dylibs
+            .iter()
+            .map(|d| d.install_name.clone())
+            .collect();
         for d in extra_dylibs {
             if seen.insert(d.install_name.clone()) {
-                deduped.push(d);
+                prepared.config.dylibs.push(d);
             }
         }
-        prepared.config.dylibs.extend(deduped);
     }
 
     // M58/M61: the observed faces — the time report's and the timeline's
@@ -2326,6 +2372,7 @@ fn prepare_link(opts: &opts::Options) -> Result<(PreparedLink, Option<PoiCache>)
     // static archives (M5). M7: the search list is the ld64-effective
     // dirs — `-syslibroot`-reshaped, defaults appended.
     let lib_dirs = opts::effective_lib_dirs(&opts.lib_dirs, &opts.syslibroots);
+    let mut resolve_cache: LibResolveCache = HashMap::new();
     for name in &opts.libs {
         // M60: the search's probes and hits ride the dependency record —
         // ld64's `checkFileExists` records every probed-but-missing
@@ -2341,6 +2388,7 @@ fn prepare_link(opts: &opts::Options) -> Result<(PreparedLink, Option<PoiCache>)
             opts.search_order,
             &mut probes,
             Some(&probe_cache),
+            Some(&mut resolve_cache),
         )?;
         // The misses ride the record whether or not a later candidate
         // hit — ld64 records them at stat time, the search's own story.
@@ -2875,6 +2923,7 @@ fn resolve_linker_options(
     }
     let mut dylibs = Vec::new();
     let mut i = 0;
+    let mut resolve_cache: LibResolveCache = HashMap::new();
     while i < options.len() {
         let opt = &options[i];
         if opt == "-framework" {
@@ -2903,6 +2952,7 @@ fn resolve_linker_options(
                 {
                     scan_dylib(&path, &bytes)?
                 } else {
+                    i += 2;
                     continue;
                 };
                 dylibs.push(dylib);
@@ -2913,7 +2963,7 @@ fn resolve_linker_options(
                 eprintln!("[PGR_DEBUG] Trying -l {}", name);
             }
             let mut probes = Vec::new();
-            if let Some((path, bytes)) = resolve_lib_with(name, lib_dirs, search_order, &mut probes, Some(probe_cache))? {
+            if let Some((path, bytes)) = resolve_lib_with(name, lib_dirs, search_order, &mut probes, Some(probe_cache), Some(&mut resolve_cache))? {
                 for probe in &probes {
                     deps.record_not_found(&dep_path(probe))?;
                 }
@@ -2929,6 +2979,7 @@ fn resolve_linker_options(
                 {
                     scan_dylib(&path, &bytes)?
                 } else {
+                    i += 1;
                     continue;
                 };
                 dylibs.push(dylib);

@@ -601,6 +601,7 @@ fn patch_span(at: u64, op: &PatchOp) -> RecordedSpan {
             delta,
         } => (*in_offset, *pc, *delta as u64),
         PatchOp::Write64 { in_offset, value } => (*in_offset, *value, 0),
+        PatchOp::Write32 { in_offset, value } => (*in_offset, u64::from(*value), 0),
         PatchOp::Disp32 { in_offset, value } => (*in_offset, *value as u64, 0),
     };
     let kind: u8 = match op {
@@ -608,6 +609,7 @@ fn patch_span(at: u64, op: &PatchOp) -> RecordedSpan {
         PatchOp::PageOff12 { .. } => 2,
         PatchOp::Branch26 { .. } => 3,
         PatchOp::Write64 { .. } => 4,
+        PatchOp::Write32 { .. } => 6,
         // M10 rung 5 slice 3: the x86_64 rel32 forms ride the same
         // span encoding (one kind tag over).
         PatchOp::Disp32 { .. } => 5,
@@ -616,9 +618,13 @@ fn patch_span(at: u64, op: &PatchOp) -> RecordedSpan {
     h.update(in_offset.to_le_bytes());
     h.update(a.to_le_bytes());
     h.update(b.to_le_bytes());
+    let len = match op {
+        PatchOp::Write32 { .. } => 4,
+        _ => 8,
+    };
     RecordedSpan {
         dst: at,
-        len: 8,
+        len,
         sha: h.finalize().into(),
     }
 }

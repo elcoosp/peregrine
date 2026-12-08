@@ -1969,7 +1969,22 @@ fn effective_dirs(dirs: &[String], roots: &[String], defaults: &[&str]) -> Vec<S
         return out;
     }
     let mut out = Vec::new();
-    let push_all = |out: &mut Vec<String>, d: &str| {
+    let push_user = |out: &mut Vec<String>, d: &str| {
+        if roots.len() == 1 {
+            out.push(join_root(&roots[0], d));
+            // ld64 keeps an absolute host path searchable verbatim beside the
+            // SDK-prefixed variant; a non-existent prefixed dir is skipped at scan.
+            if d.starts_with('/') {
+                out.push(d.to_string());
+            }
+        } else {
+            for r in roots {
+                out.push(join_root(r, d));
+            }
+            out.push(d.to_string());
+        }
+    };
+    let push_default = |out: &mut Vec<String>, d: &str| {
         if roots.len() == 1 {
             out.push(join_root(&roots[0], d));
         } else {
@@ -1980,19 +1995,10 @@ fn effective_dirs(dirs: &[String], roots: &[String], defaults: &[&str]) -> Vec<S
         }
     };
     for d in dirs {
-        // With exactly one syslibroot, all search paths (including absolute)
-        // are interpreted relative to the SDK root — this matches ld64's
-        // behavior where -L/usr/lib/swift becomes <syslibroot>/usr/lib/swift
-        // when a single -syslibroot is given. With multiple roots, absolute
-        // paths are used verbatim in addition to root-prefixed variants.
-        if roots.len() == 1 || !d.starts_with('/') {
-            push_all(&mut out, d);
-        } else {
-            out.push(d.clone());
-        }
+        push_user(&mut out, d);
     }
     for d in defaults {
-        push_all(&mut out, d);
+        push_default(&mut out, d);
     }
     out
 }
@@ -5976,6 +5982,19 @@ mod tests {
                 "/usr/lib"
             ]
         );
+    }
+
+    #[test]
+    fn m7_single_root_keeps_absolute_host_dirs_verbatim() {
+        let o = parse(&args(&[
+            "-o", "out",
+            "-L", "/Users/adm/Build/Products/Debug-iphonesimulator",
+            "-L", "/usr/lib/swift",
+            "-syslibroot", "/sdk", "a.o",
+        ])).unwrap();
+        let dirs = super::effective_lib_dirs(&o.lib_dirs, &o.syslibroots);
+        assert!(dirs.contains(&"/sdk/usr/lib/swift".to_string()), "{dirs:?}");
+        assert!(dirs.contains(&"/Users/adm/Build/Products/Debug-iphonesimulator".to_string()), "{dirs:?}");
     }
 
     #[test]
