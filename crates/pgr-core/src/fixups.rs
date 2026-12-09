@@ -659,7 +659,10 @@ pub fn plan_fixups_with_auth(
     slots.sort_by_key(|s| s.vaddr);
     for s in &slots {
         if s.vaddr % 8 != 0 {
-            eprintln!("[PGR_DEBUG_FIXUP] Unaligned fixup slot: vaddr={:#x}, kind={:?}", s.vaddr, s.kind);
+            eprintln!(
+                "[PGR_DEBUG_FIXUP] Unaligned fixup slot: vaddr={:#x}, kind={:?}",
+                s.vaddr, s.kind
+            );
             return Err(LinkError::Layout {
                 message: format!("fixup slot at {:#x} is not 8-byte aligned", s.vaddr),
             });

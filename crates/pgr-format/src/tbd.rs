@@ -231,7 +231,8 @@ pub fn parse_tbd(bytes: &[u8]) -> Result<Tbd, FormatError> {
                 "flags" => {
                     let _ = flow_sequence(value)?;
                 }
-                "parent-umbrella" | "objc-constraint" | "swift-abi-version" | "platforms" | "allowable-clients" => {
+                "parent-umbrella" | "objc-constraint" | "swift-abi-version" | "platforms"
+                | "allowable-clients" => {
                     if value.is_empty() {
                         // Block construct following (e.g. parent-umbrella with
                         // targets/umbrella) — consume and discard, not needed at M2.
@@ -302,9 +303,7 @@ pub fn parse_tbd(bytes: &[u8]) -> Result<Tbd, FormatError> {
         } else {
             merged.exports.extend(tbd.exports);
             merged.re_exports.extend(tbd.re_exports);
-            merged
-                .reexported_libraries
-                .extend(tbd.reexported_libraries);
+            merged.reexported_libraries.extend(tbd.reexported_libraries);
             merged.undefineds.extend(tbd.undefineds);
             if merged.install_name.is_empty() && !tbd.install_name.is_empty() {
                 merged.install_name = tbd.install_name;

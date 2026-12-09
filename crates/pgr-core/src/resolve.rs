@@ -1734,19 +1734,24 @@ impl Resolution {
             // Swift runtime symbols). In two-level namespace these bind via
             // the linked framework's load command; treat as dynamic lookup.
             let sym_name = interner.name(crate::ids::StringId(*key));
-            if (sym_name.starts_with("_OBJC_CLASS_$_") || sym_name.starts_with("_OBJC_METACLASS_$_"))
+            if (sym_name.starts_with("_OBJC_CLASS_$_")
+                || sym_name.starts_with("_OBJC_METACLASS_$_"))
                 && !self.dylibs.is_empty()
             {
                 self.dynamic_lookups.insert(*key);
                 continue;
             }
             if (sym_name == "___dso_handle" || sym_name == "___isPlatformVersionAtLeast")
-                && self.dylibs.iter().any(|d| d.install_name.contains("swiftCore"))
+                && self
+                    .dylibs
+                    .iter()
+                    .any(|d| d.install_name.contains("swiftCore"))
             {
                 self.dynamic_lookups.insert(*key);
                 continue;
             }
-            if (sym_name == "_OBJC_CLASS_$__TtCs12_SwiftObject" || sym_name == "_OBJC_METACLASS_$__TtCs12_SwiftObject")
+            if (sym_name == "_OBJC_CLASS_$__TtCs12_SwiftObject"
+                || sym_name == "_OBJC_METACLASS_$__TtCs12_SwiftObject")
                 && self.dylibs.iter().any(|d| d.install_name.contains("swift"))
             {
                 self.dynamic_lookups.insert(*key);

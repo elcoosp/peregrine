@@ -510,7 +510,10 @@ impl InputObject {
                         continue; // malformed, skip
                     }
                     let count = u32::from_le_bytes([
-                        cmd_bytes[8], cmd_bytes[9], cmd_bytes[10], cmd_bytes[11],
+                        cmd_bytes[8],
+                        cmd_bytes[9],
+                        cmd_bytes[10],
+                        cmd_bytes[11],
                     ]) as usize;
                     let mut offset = 12;
                     for _ in 0..count {
@@ -686,7 +689,12 @@ impl InputObject {
             sorted.sort_by_key(|e| e.range_start);
             let mut deduped: Vec<pgr_format::CompactUnwindEntry> = Vec::new();
             for e in sorted {
-                if deduped.last().is_none_or(|last: &pgr_format::CompactUnwindEntry| last.range_start != e.range_start) {
+                if deduped
+                    .last()
+                    .is_none_or(|last: &pgr_format::CompactUnwindEntry| {
+                        last.range_start != e.range_start
+                    })
+                {
                     deduped.push(e);
                 }
             }
@@ -1318,7 +1326,12 @@ impl InputObject {
         sorted.sort_by_key(|e| e.range_start);
         let mut deduped: Vec<pgr_format::CompactUnwindEntry> = Vec::new();
         for e in sorted {
-            if deduped.last().is_none_or(|last: &pgr_format::CompactUnwindEntry| last.range_start != e.range_start) {
+            if deduped
+                .last()
+                .is_none_or(|last: &pgr_format::CompactUnwindEntry| {
+                    last.range_start != e.range_start
+                })
+            {
                 deduped.push(e);
             }
         }

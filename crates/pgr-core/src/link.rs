@@ -558,7 +558,12 @@ pub fn link_from_objects_observed(
     } else {
         let mut full = Resolution::default();
         full.install_make_undefined(&make_undefined_ids, &objects, &interner)?;
-        full.install(&objects, &interner, cfg.effective_multiply_defined(), &mut observer)?;
+        full.install(
+            &objects,
+            &interner,
+            cfg.effective_multiply_defined(),
+            &mut observer,
+        )?;
         full.install_dylibs(&cfg.dylibs, &export_ids);
         full.install_loader_exports(&loader_ids);
         full.require_all_resolved(
@@ -1643,7 +1648,12 @@ fn link_reloc_inner(
     // M113: the relocatable walk never carries the trace face — the knob
     // is refused above (the object's symtab is the input's, verbatim);
     // the slot rides `None` by construction here.
-    res.install(&objects, &interner, cfg.effective_multiply_defined(), &mut None)?;
+    res.install(
+        &objects,
+        &interner,
+        cfg.effective_multiply_defined(),
+        &mut None,
+    )?;
     // M108: the default policy's walk product (the non-default faces the
     // re-check above refused) — the record faces derive nothing under
     // `error`; the call keeps the relocatable path's contract symmetric
