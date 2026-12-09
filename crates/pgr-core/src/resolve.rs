@@ -1741,7 +1741,14 @@ impl Resolution {
                 self.dynamic_lookups.insert(*key);
                 continue;
             }
-            if (sym_name == "___dso_handle" || sym_name == "___isPlatformVersionAtLeast")
+            // `___dso_handle` is defined by the linker in every image
+            // that references it (ld64 synthesizes the word); no loaded
+            // image exports it, so a flat bind would abort in dyld.
+            if sym_name == "___dso_handle" {
+                self.add_synthetic_def(crate::ids::StringId(*key));
+                continue;
+            }
+            if sym_name == "___isPlatformVersionAtLeast"
                 && self
                     .dylibs
                     .iter()
