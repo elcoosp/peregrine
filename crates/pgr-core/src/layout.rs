@@ -5739,6 +5739,31 @@ fn place(
     }
 
     // ---- piece offsets within each output section --------------------------
+    // Chained-fixup slot offsets per input section (sorted): placement
+    // derives each piece's alignment residue from its first slot so the
+    // slot lands 8-aligned in the output even when it sits at a section
+    // offset ≡4 (mod 8) — the `{u32, ptr}` atoms Swift lays out in
+    // `__const`, whose pointer ld64 places at piece+4 with the piece
+    // itself at ≡4 (mod 8).
+    let mut chained_offsets: std::collections::HashMap<(u32, usize), Vec<u64>> =
+        std::collections::HashMap::new();
+    for obj in objects {
+        for (si, sect) in obj.sections.iter().enumerate() {
+            let mut fos: Vec<u64> = sect
+                .relocs
+                .iter()
+                .filter(|r| {
+                    matches!(r.kind, RelocKind::PointerToGot)
+                        || (r.kind == RelocKind::Unsigned && r.length_log2 == 3)
+                })
+                .map(|r| u64::from(r.offset))
+                .collect();
+            if !fos.is_empty() {
+                fos.sort_unstable();
+                chained_offsets.insert((obj.file.0, si), fos);
+            }
+        }
+    }
     let mut sections: Vec<PlacedSection> = Vec::with_capacity(buckets.len());
     for (bi, (seg_name, name, flags, zerofill)) in buckets.iter().enumerate() {
         let mut cursor = 0u64;
@@ -5746,7 +5771,10 @@ fn place(
         let mut pieces = core::mem::take(&mut pieces_of_bucket[bi]);
         for p in &mut pieces {
             max_align = max_align.max(p.align_log2);
-            cursor = align_up_u64(cursor, 1u64 << p.align_log2);
+            let modulus = 1u64 << p.align_log2;
+            let residue = piece_align_residue(&chained_offsets, objects, p, modulus);
+            let rem = cursor % modulus;
+            cursor += (residue + modulus - rem) % modulus;
             p.offset = cursor;
             cursor += p.size;
         }
@@ -8993,6 +9021,36 @@ fn align_up_usize(v: usize, a: usize) -> usize {
 
 fn align_up_u64(v: u64, a: u64) -> u64 {
     v.div_ceil(a) * a
+}
+
+/// The residue (mod `modulus`) a piece's section-relative offset must
+/// carry so its first chained-fixup slot lands `modulus`-aligned: a
+/// slot at in-piece offset `d` needs the piece at `(-d) mod modulus`.
+/// Zero for pieces without a chained slot — the plain alignment rule.
+fn piece_align_residue(
+    chained_offsets: &std::collections::HashMap<(u32, usize), Vec<u64>>,
+    objects: &[InputObject],
+    piece: &Piece,
+    modulus: u64,
+) -> u64 {
+    if modulus <= 1 || piece.in_sect == usize::MAX {
+        return 0;
+    }
+    let Some(obj) = objects.get(piece.file.0 as usize) else {
+        return 0;
+    };
+    let Some(sect) = obj.sections.get(piece.in_sect) else {
+        return 0;
+    };
+    let Some(fos) = chained_offsets.get(&(piece.file.0, piece.in_sect)) else {
+        return 0;
+    };
+    let piece_start = piece.in_range.start.saturating_sub(sect.data.start);
+    let piece_end = piece_start + piece.size;
+    let Some(&fo) = fos.iter().find(|&&fo| fo >= piece_start && fo < piece_end) else {
+        return 0;
+    };
+    (modulus - ((fo - piece_start) % modulus)) % modulus
 }
 
 #[cfg(test)]
