@@ -468,3 +468,139 @@ fn u_symbols_are_roots() {
     let _ = Resolution::default();
     let _ = Interner::build(&[]);
 }
+
+/// The Swift runtime registration sections (`__swift5_types`,
+/// `__swift5_proto`, `__swift5_protos`) are enumerated by section name at
+/// load and lookup time; ld64 keeps them whole in dead-strip even though
+/// nothing in the image references their atoms and the sections carry no
+/// `S_ATTR_NO_DEAD_STRIP`. Each entry is a clang subtractor pair
+/// (`SUBTRACTOR` naming the field's local label, `UNSIGNED` naming the
+/// metadata) — the linked entry must hold `metadata - field`.
+#[test]
+fn swift_registration_sections_are_dead_strip_roots() {
+    use pgr_core::layout::PatchOp;
+    use pgr_format::consts::{ARM64_RELOC_SUBTRACTOR, ARM64_RELOC_UNSIGNED, RELOC_LENGTH_4};
+
+    for sect_name in ["__swift5_types", "__swift5_proto", "__swift5_protos"] {
+        let mut main = ObjectBuilder::new("main.o").set_subsections_via_symbols(true);
+        let text = main.add_section(ObjectSection::text(
+            "__text",
+            [0xD65F_03C0u32.to_le_bytes()].concat(),
+            vec![],
+        ));
+        main.add_symbol(ObjectSymbol::Defined {
+            name: "_main".into(),
+            section_index: text,
+            value: 0,
+            weak: false,
+        });
+
+        let mut types = ObjectBuilder::new("types.o").set_subsections_via_symbols(true);
+        let constg = types.add_section(ObjectSection::rodata(
+            "__constg_swiftt",
+            vec![0u8; 16],
+            vec![],
+        ));
+        let meta = types.add_symbol(ObjectSymbol::Defined {
+            name: "_meta".into(),
+            section_index: constg,
+            value: 0,
+            weak: false,
+        });
+        let reg = types.add_section(ObjectSection::rodata(sect_name, vec![0u8; 4], vec![]));
+        types.section_mut(reg).align_log2 = 2;
+        let entry_label = types.add_symbol(ObjectSymbol::LocalDefined {
+            name: "l__meta_entry".into(),
+            section_index: reg,
+            value: 0,
+        });
+        let pair = vec![
+            ObjectReloc {
+                offset: 0,
+                symbolnum: types.sym_index(entry_label),
+                pcrel: false,
+                length_log2: RELOC_LENGTH_4,
+                extern_: true,
+                rtype: ARM64_RELOC_SUBTRACTOR,
+            },
+            ObjectReloc {
+                offset: 0,
+                symbolnum: types.sym_index(meta),
+                pcrel: false,
+                length_log2: RELOC_LENGTH_4,
+                extern_: true,
+                rtype: ARM64_RELOC_UNSIGNED,
+            },
+        ];
+        types.section_mut(reg).relocs = pair;
+        let _ = reg;
+
+        let cfg = LinkConfig {
+            ident: "swift-reg-roots".into(),
+            dead_strip: true,
+            ..LinkConfig::default()
+        };
+        let result = link_with(
+            &[
+                LinkInput {
+                    name: "main.o".into(),
+                    bytes: main.build().unwrap(),
+                },
+                LinkInput {
+                    name: "types.o".into(),
+                    bytes: types.build().unwrap(),
+                },
+            ],
+            &[],
+            &cfg,
+            Parallelism::Auto,
+        )
+        .unwrap();
+
+        let placed = result
+            .layout
+            .sections
+            .iter()
+            .find(|s| s.name == sect_name)
+            .unwrap_or_else(|| panic!("{sect_name} missing from the layout"));
+        let piece = placed
+            .pieces
+            .iter()
+            .find(|p| p.file.0 == 1)
+            .unwrap_or_else(|| panic!("{sect_name} atoms were dead-stripped"));
+        let PatchOp::Disp32 { in_offset, value } = piece
+            .patches
+            .iter()
+            .find(|p| matches!(p, PatchOp::Disp32 { .. }))
+            .unwrap_or_else(|| panic!("{sect_name} entry carries no Disp32 patch"))
+        else {
+            panic!("{sect_name} entry patch is not Disp32");
+        };
+        let meta_addr = result
+            .layout
+            .symbols
+            .iter()
+            .find(|s| result.interner.bytes(s.name) == b"_meta")
+            .map(|s| s.value)
+            .unwrap_or_else(|| {
+                let mut dump = String::new();
+                for s in &result.layout.sections {
+                    dump.push_str(&format!(
+                        "section {} pieces={:?}\n",
+                        s.name,
+                        s.pieces
+                            .iter()
+                            .map(|p| (p.file.0, p.in_sect, p.offset, p.size))
+                            .collect::<Vec<_>>()
+                    ));
+                }
+                panic!("_meta missing from the output symtab:\n{dump}")
+            });
+        let entry_addr = (placed.vm_addr + piece.offset + u64::from(*in_offset)) as i64;
+        assert_eq!(
+            *value,
+            meta_addr as i64 - entry_addr,
+            "{sect_name} entry must hold metadata - field"
+        );
+    }
+}

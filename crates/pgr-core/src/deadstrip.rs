@@ -461,10 +461,23 @@ pub fn compute(
             // reading them as protocol structs). __objc_protorefs rides
             // the same treatment: ld64 ships its slots populated.
             let dyld_protolist = sect.name == "__objc_protolist" || sect.name == "__objc_protorefs";
+            // The Swift runtime enumerates the image's types and protocol
+            // conformances from __swift5_types / __swift5_proto /
+            // __swift5_protos by section name at load and lookup time;
+            // nothing in the image references those atoms and the sections
+            // carry no S_ATTR_NO_DEAD_STRIP in the objects — ld64 keeps
+            // them whole by name, so the mark roots them here too (an
+            // unrooted types section strips to zero entries and runtime
+            // metadata lookup reads them as type records).
+            let swift_registration = matches!(
+                sect.name.as_str(),
+                "__swift5_types" | "__swift5_proto" | "__swift5_protos"
+            );
             if init_ptrs
                 || (cfg.no_dead_strip_inits_and_terms && term_ptrs)
                 || sect.flags & S_ATTR_NO_DEAD_STRIP != 0
                 || dyld_protolist
+                || swift_registration
             {
                 let kind = if init_ptrs {
                     LiveRootKind::InitSection
