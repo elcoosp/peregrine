@@ -305,6 +305,7 @@ pub fn compute(
                 // subtrahend anchor (`target`) and the minuend the
                 // relative pointer names — edge both targets so neither
                 // side's definition dies under a live pair atom.
+                let is_pair = matches!(r.kind, crate::object::RelocKind::Subtractor { .. });
                 let pair_targets = [
                     Some(r.target),
                     match r.kind {
@@ -312,10 +313,34 @@ pub fn compute(
                         _ => None,
                     },
                 ];
-                for pair_target in pair_targets.into_iter().flatten() {
+                for (pos, pair_target) in pair_targets.into_iter().flatten().enumerate() {
                     match pair_target {
                         RelocTarget::Extern(id) => {
-                            if let Some(def) = res.def(id) {
+                            // The pair anchor binds to this object's own
+                            // copy (per-object weak anchors never coalesce);
+                            // edge that copy so it stays alive with the pair.
+                            let local_node = if pos == 0 && is_pair {
+                                obj.symbols
+                                    .iter()
+                                    .find(|s| s.name == id && s.is_defined())
+                                    .and_then(|s| s.section.map(|sect| (sect, s.value)))
+                                    .and_then(|(sect, value)| {
+                                        node_of(fi as u32, sect as u32, value)
+                                    })
+                            } else {
+                                None
+                            };
+                            if let Some(target) = local_node {
+                                per_atom[idx].push(Edge {
+                                    target,
+                                    via: Some(id),
+                                    site: crate::revindex::RefSite {
+                                        file: obj.file,
+                                        in_sect: si,
+                                        offset: u64::from(r.offset),
+                                    },
+                                });
+                            } else if let Some(def) = res.def(id) {
                                 if def.rank == Rank::Common {
                                     per_atom_commons[idx].push(id.0);
                                 } else if let Some(target) = def_node(def) {

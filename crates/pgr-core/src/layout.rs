@@ -7426,7 +7426,7 @@ fn resolve_reloc(
         }
         RelocKind::Subtractor { minuend } => {
             let minuend_v = lookup(obj, minuend, 0, space)?;
-            let subtrahend_v = lookup(obj, r.target, 0, space)?;
+            let subtrahend_v = lookup_anchor(obj, r.target, space)?;
             let at = in_sect.data.start as usize + r.offset as usize;
             // The pair's width is the pair member's (the arm64 pairs are
             // 8-byte pointers; the x86_64 pairs ride 4- or 8-byte
@@ -7625,6 +7625,34 @@ fn lookup_opt(
             }
         }
     }
+}
+
+/// Resolves a subtractor pair's anchor (subtrahend) target. Anchor
+/// symbols (the typeref stab labels, descriptor anchors) carry
+/// per-object weak copies ld64 never coalesces: the pair value is
+/// field-relative, so the anchor must bind to this object's own copy
+/// when the object defines the name. Falls back to the resolution
+/// winner when this object carries no definition.
+fn lookup_anchor(
+    obj: &InputObject,
+    target: RelocTarget,
+    space: &AddrSpace<'_>,
+) -> Result<u64, LinkError> {
+    if let RelocTarget::Extern(id) = target
+        && let Some(sym_idx) = obj
+            .symbols
+            .iter()
+            .position(|s| s.name == id && s.is_defined())
+        && let Some(v) = space
+            .resolved
+            .get(obj.file.0 as usize)
+            .and_then(|t| t.syms.get(sym_idx))
+            .copied()
+        && v != 0
+    {
+        return Ok(v);
+    }
+    lookup(obj, target, 0, space)
 }
 
 /// Looks up a relocation target that *must* resolve in-image.
