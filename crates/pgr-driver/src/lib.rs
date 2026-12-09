@@ -5213,8 +5213,8 @@ mod tests {
         });
         b.section_mut(data_sect).relocs = vec![
             ObjectReloc::unsigned(greet_sym as u32).at(0),
-            ObjectReloc::subtractor(ptr_a as u32).at(8),
-            ObjectReloc::unsigned(ptr_b as u32).at(8),
+            ObjectReloc::subtractor(ptr_b as u32).at(8),
+            ObjectReloc::unsigned(ptr_a as u32).at(8),
         ];
         b.add_symbol(ObjectSymbol::Common {
             name: "_common_buf".into(),

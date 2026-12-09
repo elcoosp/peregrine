@@ -1407,7 +1407,13 @@ impl InputObject {
                 Ok(2)
             }
             ARM64_RELOC_SUBTRACTOR => {
-                let minuend = self.reloc_target(r, &fail)?;
+                // The pair's value is `UNSIGNED symbol - SUBTRACTOR symbol`:
+                // clang emits SUBTRACTOR against the field-side anchor (the
+                // local label at the slot) and UNSIGNED against the target
+                // (the metadata a relative pointer names), so the
+                // SUBTRACTOR member is the subtrahend — the same naming the
+                // x86_64 decode below carries.
+                let subtrahend = self.reloc_target(r, &fail)?;
                 let Some(r2) = table.get(i + 1) else {
                     return Err(fail(
                         "SUBTRACTOR relocation is not followed by its UNSIGNED".into(),
@@ -1423,7 +1429,7 @@ impl InputObject {
                         "SUBTRACTOR pair must relocate a 4- or 8-byte pointer".into(),
                     ));
                 }
-                let subtrahend = self.reloc_target(*r2, &fail)?;
+                let minuend = self.reloc_target(*r2, &fail)?;
                 decoded.push(DecodedReloc {
                     offset: r.r_address,
                     kind: RelocKind::Subtractor { minuend },
@@ -1681,9 +1687,8 @@ impl InputObject {
                 // The x86_64 pairing order (LLVM's Mach-O writer):
                 // the SUBTRACTOR names the **subtrahend** and the
                 // paired UNSIGNED that follows names the **minuend**
-                // — the arm64 SUBTRACTOR decode above names the
-                // minuend first, the two families' conventions
-                // differ. The result rides the pair member's width:
+                // — the arm64 pairing above names them the same way.
+                // The result rides the pair member's width:
                 // an 8-byte difference patches a plain `Write64`, a
                 // 4-byte one a `Disp32`.
                 let subtrahend = self.reloc_target(r, &fail)?;

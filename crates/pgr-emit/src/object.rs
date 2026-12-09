@@ -646,24 +646,25 @@ fn encode_one(
             ));
         }
         RelocKind::Subtractor { minuend } => {
-            // The SUBTRACTOR leader names the minuend; the UNSIGNED that
-            // follows carries the subtrahend (this decoded entry).
-            let minuend_idx = extern_index(minuend)?;
-            out.push(entry(
-                addr,
-                minuend_idx,
-                false,
-                r.length_log2,
-                idx_extern(minuend),
-                ARM64_RELOC_SUBTRACTOR,
-            ));
+            // The SUBTRACTOR leader names the subtrahend (this decoded
+            // entry's target); the UNSIGNED that follows carries the
+            // minuend — clang's pair order, re-encoded as decoded.
             let idx = extern_index(&r.target)?;
             out.push(entry(
                 addr,
                 idx,
-                r.pcrel,
+                false,
                 r.length_log2,
                 idx_extern(&r.target),
+                ARM64_RELOC_SUBTRACTOR,
+            ));
+            let minuend_idx = extern_index(minuend)?;
+            out.push(entry(
+                addr,
+                minuend_idx,
+                r.pcrel,
+                r.length_log2,
+                idx_extern(minuend),
                 ARM64_RELOC_UNSIGNED,
             ));
         }

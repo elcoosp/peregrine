@@ -355,6 +355,25 @@ pub fn compute(
                         }
                     }
                 }
+                // A subtractor pair also references its minuend — the
+                // in-image target the relative pointer names — so that
+                // definition stays alive with the pair's atom.
+                if let crate::object::RelocKind::Subtractor { minuend } = r.kind
+                    && let RelocTarget::Extern(mid) = minuend
+                    && let Some(def) = res.def(mid)
+                    && def.rank != Rank::Common
+                    && let Some(target) = def_node(def)
+                {
+                    per_atom[idx].push(Edge {
+                        target,
+                        via: Some(mid),
+                        site: crate::revindex::RefSite {
+                            file: obj.file,
+                            in_sect: si,
+                            offset: u64::from(r.offset),
+                        },
+                    });
+                }
             }
             f_edges.push(per_atom);
             f_commons.push(per_atom_commons);

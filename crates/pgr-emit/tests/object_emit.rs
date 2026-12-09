@@ -37,17 +37,18 @@ fn a_object() -> (String, Vec<u8>) {
         "__data",
         vec![0u8; 16],
         vec![
-            // pointer difference: _a_main - _ext (a SUBTRACTOR pair);
-            // indices: minuend _a_main=1, subtrahend _ext=2
+            // pointer difference: _a_main - _ext (a SUBTRACTOR pair in
+            // clang's order: SUBTRACTOR names the subtrahend, UNSIGNED
+            // the minuend); indices: subtrahend _ext=2, minuend _a_main=1
             ObjectReloc {
                 offset: 0,
-                symbolnum: 1,
+                symbolnum: 2,
                 pcrel: false,
                 length_log2: RELOC_LENGTH_8,
                 extern_: true,
                 rtype: ARM64_RELOC_SUBTRACTOR,
             },
-            ObjectReloc::unsigned(2).at(0),
+            ObjectReloc::unsigned(1).at(0),
             // section-relative pointer into __data (ordinal 3 in a.o)
             ObjectReloc {
                 offset: 8,

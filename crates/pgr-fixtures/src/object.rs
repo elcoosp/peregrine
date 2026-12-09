@@ -13,7 +13,7 @@
 //! * relocation tables per section, `r_address` section-relative,
 //! * `ARM64_RELOC_ADDEND` pairs precede their `PAGE21`/`PAGEOFF12` target,
 //! * `ARM64_RELOC_SUBTRACTOR` pairs precede the `UNSIGNED` that carries the
-//!   subtrahend (classic paired-subtraction encoding),
+//!   minuend (classic paired-subtraction encoding),
 //! * tentative/common symbols are `N_UNDF | N_EXT` with `n_value` = size and
 //!   the alignment exponent in `n_desc` (`GET_COMM_ALIGN`).
 //!
@@ -222,7 +222,8 @@ impl ObjectReloc {
         }
     }
 
-    /// Paired `ARM64_RELOC_SUBTRACTOR` (minuend; precedes an `UNSIGNED`).
+    /// Paired `ARM64_RELOC_SUBTRACTOR` (subtrahend; precedes the
+    /// `UNSIGNED` naming the minuend — clang's pair order).
     #[must_use]
     pub const fn subtractor(sym: u32) -> Self {
         Self {
@@ -1290,19 +1291,44 @@ impl ObjectBuilder {
     /// order differs from table order; this recomputes the mapping.
     #[must_use]
     pub fn sym_index(&self, builder_index: usize) -> u32 {
+        // Table order: stabs first (the leading locals), then every local
+        // (name-only and section-defined alike), then every def, then
+        // undefineds/commons in declaration order — declaration order
+        // across groups does not survive the grouping.
+        let base = self.stabs.len();
+        let total_locals = self
+            .symbols
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s,
+                    ObjectSymbol::Local(_) | ObjectSymbol::LocalDefined { .. }
+                )
+            })
+            .count();
+        let total_defs = self
+            .symbols
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s,
+                    ObjectSymbol::Defined { .. } | ObjectSymbol::DefinedPrivate { .. }
+                )
+            })
+            .count();
         let mut locals = 0usize;
         let mut defs = 0usize;
         for (i, sym) in self.symbols.iter().enumerate() {
             match sym {
-                ObjectSymbol::Local(_) => {
+                ObjectSymbol::Local(_) | ObjectSymbol::LocalDefined { .. } => {
                     if i == builder_index {
-                        return locals as u32;
+                        return (base + locals) as u32;
                     }
                     locals += 1;
                 }
-                ObjectSymbol::Defined { .. } => {
+                ObjectSymbol::Defined { .. } | ObjectSymbol::DefinedPrivate { .. } => {
                     if i == builder_index {
-                        return (locals + defs) as u32;
+                        return (base + total_locals + defs) as u32;
                     }
                     defs += 1;
                 }
@@ -1318,7 +1344,7 @@ impl ObjectBuilder {
                 )
             })
             .count();
-        (locals + defs + prior_undef) as u32
+        (base + total_locals + total_defs + prior_undef) as u32
     }
 }
 

@@ -1970,7 +1970,7 @@ fn scan_needs(
                         | RelocKind::GotLoadPageOff12 { .. }
                         | RelocKind::GotRipRel32 { .. }
                         | RelocKind::PointerToGot => needs.push_got(id),
-                        // M10 rung 5 slice 3: the x86_64 pairing names the
+                        // M10 rung 5 slice 3: the pairing names the
                         // subtrahend in `target` and the minuend inside the
                         // kind — an external minuend is the same
                         // relative-pointer-pair refusal the target side
