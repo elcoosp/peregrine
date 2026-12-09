@@ -613,7 +613,9 @@ fn encode_one(
                 rtype,
             ));
         }
-        RelocKind::PointerToGot => {
+        RelocKind::PointerToGot | RelocKind::Rel32 => {
+            // The relative pointer re-encodes as the shape it decoded
+            // from (POINTER_TO_GOT, 4-byte PC-relative field).
             let idx = extern_index(&r.target)?;
             out.push(entry(
                 addr,

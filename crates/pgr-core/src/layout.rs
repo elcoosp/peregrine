@@ -2053,7 +2053,11 @@ fn scan_needs(
                     RelocKind::GotLoadPage21 { .. }
                     | RelocKind::GotLoadPageOff12 { .. }
                     | RelocKind::GotRipRel32 { .. }
-                    | RelocKind::PointerToGot => {
+                    | RelocKind::PointerToGot
+                    // An external relative-pointer target indirects
+                    // through a GOT cell (ld64's `__constg_swiftt`
+                    // entries); the field then stores cell − slot.
+                    | RelocKind::Rel32 => {
                         needs.push_got(id);
                     }
                     RelocKind::Unsigned => {} // direct bind, no slot needed
@@ -7023,6 +7027,46 @@ fn resolve_reloc(
                 return Err(LinkError::Layout {
                     message: format!(
                         "branch displacement {value} exceeds the ±2 GiB x86_64 rel32 range"
+                    ),
+                });
+            }
+            patches.push(PatchOp::Disp32 {
+                in_offset: r.offset,
+                value,
+            });
+        }
+        RelocKind::Rel32 => {
+            // The 4-byte relative pointer (Swift typeref): an in-image
+            // target resolves directly; an external target rides the
+            // GOT cell `scan_needs` planned. Either way the field stores
+            // `target - slot` and no dyld fixup rides it.
+            let target = match lookup_opt(obj, r.target, 0, space)? {
+                Some(v) => v,
+                None => {
+                    let RelocTarget::Extern(id) = r.target else {
+                        return Err(LinkError::Internal {
+                            message: "relative pointer without an external target".into(),
+                        });
+                    };
+                    space.got_slot_addr.get(&id.0).copied().ok_or_else(|| {
+                        LinkError::Unsupported {
+                            file: obj.name.clone(),
+                            message: format!(
+                                "relative pointer to external symbol \"{}\" has no GOT cell \
+                                 (scan/synthesis mismatch)",
+                                space.interner.name(id)
+                            ),
+                        }
+                    })?
+                }
+            };
+            let value = (target as i64).checked_sub(slot_v as i64).ok_or(LinkError::Layout {
+                message: "relative pointer displacement overflow".into(),
+            })?;
+            if value < i64::from(i32::MIN) || value > i64::from(i32::MAX) {
+                return Err(LinkError::Layout {
+                    message: format!(
+                        "relative pointer displacement {value} exceeds the rel32 range"
                     ),
                 });
             }

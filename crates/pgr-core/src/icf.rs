@@ -294,6 +294,7 @@ fn kind_fp(kind: &RelocKind) -> u8 {
         RelocKind::RipRel32 { .. } => 9,
         RelocKind::GotRipRel32 { .. } => 10,
         RelocKind::TlvRipRel32 { .. } => 11,
+        RelocKind::Rel32 => 12,
     }
 }
 

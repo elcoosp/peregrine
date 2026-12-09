@@ -66,6 +66,14 @@ pub enum RelocKind {
     /// A pointer whose value is the symbol's GOT slot address (M2: the
     /// slot becomes a chained rebase targeting the GOT slot's vaddr).
     PointerToGot,
+    /// A 4-byte relative pointer (`arm64` POINTER_TO_GOT with a 4-byte
+    /// PC-relative field — the Swift `__swift5_typeref` references): the
+    /// field stores `target - slot`, resolved at link time for in-image
+    /// targets and through a synthesized GOT cell for external ones
+    /// (ld64 indirects the external shape through `__constg_swiftt`;
+    /// Peregrine's `__got` cells carry the same bound pointer). No dyld
+    /// fixup rides the field itself.
+    Rel32,
     /// ADRP against the symbol's TLV descriptor (M37: the descriptor is
     /// a `__thread_vars` definition in this image — the load patches
     /// directly against its vaddr, no GOT slot, no chain slot).
@@ -1551,7 +1559,7 @@ impl InputObject {
                 // writes no dyld fixup — the slot-needing GOT pointer
                 // is the 8-byte non-PC-relative shape.
                 let kind = if r.length_log2() == 2 && r.pcrel() {
-                    RelocKind::RipRel32 { embedded: 0 }
+                    RelocKind::Rel32
                 } else {
                     RelocKind::PointerToGot
                 };
