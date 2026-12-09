@@ -261,6 +261,9 @@ fn object_emit_reloc_entries_retarget_through_the_resolution() {
         pgr_core::RelocTarget::Section(idx) => {
             panic!("unexpected section target {idx}")
         }
+        pgr_core::RelocTarget::Local(idx) => {
+            panic!("unexpected local target {idx}")
+        }
     };
     assert_eq!(
         name_of(&text[0].target),
@@ -290,6 +293,9 @@ fn object_emit_reloc_entries_retarget_through_the_resolution() {
             pgr_core::RelocTarget::Section(idx) => {
                 panic!("unexpected minuend Section({idx})")
             }
+            pgr_core::RelocTarget::Local(idx) => {
+                panic!("unexpected minuend Local({idx})")
+            }
         },
         other => panic!("unexpected kind {other:?}"),
     }
@@ -299,6 +305,9 @@ fn object_emit_reloc_entries_retarget_through_the_resolution() {
         }
         pgr_core::RelocTarget::Section(idx) => {
             panic!("unexpected subtrahend Section({idx})")
+        }
+        pgr_core::RelocTarget::Local(idx) => {
+            panic!("unexpected subtrahend Local({idx})")
         }
     }
     assert_eq!(
