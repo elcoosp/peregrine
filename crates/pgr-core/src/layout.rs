@@ -3903,7 +3903,7 @@ pub fn layout(
             emit_dice,
             unwind_size,
         )?;
-        resolve_all(objects, &mut state, res, interner, cfg, fold, &init_specs)?;
+        resolve_all(objects, &mut state, res, interner, cfg, fold, live, &init_specs)?;
         // M6 veneer scan: every out-of-range branch site plans one veneer
         // (M47: the -no_branch_islands suppression refuses the site
         // instead).
@@ -6186,6 +6186,7 @@ fn resolve_all(
     interner: &Interner,
     cfg: &LinkConfig,
     fold: &crate::icf::FoldPlan,
+    live: &crate::deadstrip::LiveSet,
     init_specs: &[crate::init_offsets::InitSection],
 ) -> Result<(), LinkError> {
     // Definition addresses: commons already resolved; add section defs.
@@ -6486,6 +6487,23 @@ fn resolve_all(
                     let off = u64::from(r.offset);
                     if off < piece_start || off >= piece_end {
                         continue;
+                    }
+                    // Dead atoms contribute nothing (M5/D12), exactly as
+                    // `scan_needs` ruled when it declined to synthesize
+                    // their slots/stubs: a fallback whole-section piece
+                    // (placed so Local/Section references resolve) still
+                    // carries dead atoms' bytes, and their relocations
+                    // must not demand the stubs the scan never planned.
+                    if live.is_active() {
+                        let ranges = obj.atoms_of(in_sect_idx);
+                        if !ranges.is_empty() {
+                            let idx = ranges
+                                .partition_point(|range| range.start <= off)
+                                .saturating_sub(1);
+                            if live.is_atom_dead(obj.file.0, in_sect_idx, ranges[idx].start) {
+                                continue;
+                            }
+                        }
                     }
                     resolve_reloc(
                         obj,
