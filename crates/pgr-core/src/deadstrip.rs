@@ -339,7 +339,7 @@ pub fn compute(
                         if sym_idx < obj.symbols.len() {
                             let sym = &obj.symbols[sym_idx];
                             if let Some(sect) = sym.section {
-                                let addend = sym.value as u64;
+                                let addend = sym.value;
                                 if let Some(target) = node_of(fi as u32, sect as u32, addend) {
                                     per_atom[idx].push(Edge {
                                         target,

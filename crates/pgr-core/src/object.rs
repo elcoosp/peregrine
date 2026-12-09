@@ -66,7 +66,7 @@ pub enum RelocKind {
     /// A pointer whose value is the symbol's GOT slot address (M2: the
     /// slot becomes a chained rebase targeting the GOT slot's vaddr).
     PointerToGot,
-    /// A 4-byte relative pointer (`arm64` POINTER_TO_GOT with a 4-byte
+    /// A 4-byte relative pointer (`arm64` `POINTER_TO_GOT` with a 4-byte
     /// PC-relative field — the Swift `__swift5_typeref` references): the
     /// field stores `target - slot`, resolved at link time for in-image
     /// targets and through a synthesized GOT cell for external ones
@@ -531,8 +531,7 @@ impl InputObject {
                         let end = cmd_bytes[offset..]
                             .iter()
                             .position(|&b| b == 0)
-                            .map(|p| offset + p)
-                            .unwrap_or(cmd_bytes.len());
+                            .map_or(cmd_bytes.len(), |p| offset + p);
                         if end > offset {
                             let s = String::from_utf8_lossy(&cmd_bytes[offset..end]).to_string();
                             linker_options.push(s);

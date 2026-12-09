@@ -4834,12 +4834,12 @@ fn build_resolved_tables(
     // addresses per (file, sym) so the flat tables cover every definition.
     let mut common_addr: Vec<Vec<(usize, u64)>> = vec![Vec::new(); objects.len()];
     for (id, def) in res.definitions() {
-        if def.rank == Rank::Common && def.section.is_none() {
-            if let Some(&addr) = def_addr.get(&id.0)
-                && let Some(slot) = common_addr.get_mut(def.file.0 as usize)
-            {
-                slot.push((def.sym, addr));
-            }
+        if def.rank == Rank::Common
+            && def.section.is_none()
+            && let Some(&addr) = def_addr.get(&id.0)
+            && let Some(slot) = common_addr.get_mut(def.file.0 as usize)
+        {
+            slot.push((def.sym, addr));
         }
     }
     objects
@@ -5120,7 +5120,6 @@ fn build_bucket_pieces(
                         })
                         .map(|r| u64::from(r.offset))
                         .collect();
-                    if !fixup_offsets.is_empty() {}
                     // Build 8-byte-aligned windows for each chained fixup.
                     let mut windows: Vec<(u64, u64)> = Vec::new();
                     for &fo in &fixup_offsets {
@@ -5241,7 +5240,21 @@ fn build_bucket_pieces(
                 }
                 let atom_start = range.start;
                 let atom_end = range.end;
-                if !fixup_offsets.is_empty() {
+                if fixup_offsets.is_empty() {
+                    pieces_of_bucket[bi].push(Piece {
+                        file: obj.file,
+                        in_sect: si,
+                        in_range: in_sect.data.start + range.start..in_sect.data.start + range.end,
+                        offset: 0,
+                        size: range.end - range.start,
+                        align_log2: piece_align_log2,
+                        zerofill: false,
+                        common_name: None,
+                        patches: Vec::new(),
+                        fixup_slots: Vec::new(),
+                        synth: None,
+                    });
+                } else {
                     // Build 8-byte-aligned windows for each chained fixup.
                     // Round each fixup offset down to 8-byte boundary, then
                     // merge overlapping/adjacent windows so each fixup gets
@@ -5316,20 +5329,6 @@ fn build_bucket_pieces(
                             synth: None,
                         });
                     }
-                } else {
-                    pieces_of_bucket[bi].push(Piece {
-                        file: obj.file,
-                        in_sect: si,
-                        in_range: in_sect.data.start + range.start..in_sect.data.start + range.end,
-                        offset: 0,
-                        size: range.end - range.start,
-                        align_log2: piece_align_log2,
-                        zerofill: false,
-                        common_name: None,
-                        patches: Vec::new(),
-                        fixup_slots: Vec::new(),
-                        synth: None,
-                    });
                 }
             }
             // Fallback: if atom granularity was enabled but no pieces were
@@ -5734,7 +5733,7 @@ fn place(
         for id in &needs.stubs {
             let name = interner.name(*id);
             if name.contains("SwiftUI") || name.contains("StateObject") {
-                eprintln!("[PGR_DEBUG_STUB] Creating stub piece for: {}", name);
+                eprintln!("[PGR_DEBUG_STUB] Creating stub piece for: {name}");
             }
             pieces_of_bucket[bi].push(Piece {
                 file: FileId(u32::MAX),
@@ -6224,10 +6223,7 @@ fn place(
                     SynthKind::StubSlot { name } => {
                         let sym_name = interner.name(name);
                         if sym_name.contains("SwiftUI") || sym_name.contains("StateObject") {
-                            eprintln!(
-                                "[PGR_DEBUG_STUB] stub_addr insert: {} -> {:#x}",
-                                sym_name, addr
-                            );
+                            eprintln!("[PGR_DEBUG_STUB] stub_addr insert: {sym_name} -> {addr:#x}");
                         }
                         stub_addr.insert(name.0, addr);
                     }
@@ -7300,9 +7296,10 @@ fn resolve_reloc(
             // target resolves directly; an external target rides the
             // GOT cell `scan_needs` planned. Either way the field stores
             // `target - slot` and no dyld fixup rides it.
-            let target = match lookup_opt(obj, r.target, 0, space)? {
-                Some(v) => v,
-                None => {
+            let target =
+                if let Some(v) = lookup_opt(obj, r.target, 0, space)? {
+                    v
+                } else {
                     let RelocTarget::Extern(id) = r.target else {
                         return Err(LinkError::Internal {
                             message: "relative pointer without an external target".into(),
@@ -7318,8 +7315,7 @@ fn resolve_reloc(
                             ),
                         }
                     })?
-                }
-            };
+                };
             let value = (target as i64)
                 .checked_sub(slot_v as i64)
                 .ok_or(LinkError::Layout {
