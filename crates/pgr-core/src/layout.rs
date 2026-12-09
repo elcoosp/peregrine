@@ -5139,6 +5139,11 @@ fn build_bucket_pieces(
                         }
                     }
                     let mut prev_end = 0u64;
+                    // Contiguity: only the run's first piece carries the
+                    // section alignment — later pieces ride flush so
+                    // intra-section offsets (runtime struct fields) keep
+                    // their input displacements.
+                    let mut first_piece = true;
                     for (win_start, win_end) in windows {
                         if win_start > prev_end {
                             pieces_of_bucket[bi].push(Piece {
@@ -5148,13 +5153,14 @@ fn build_bucket_pieces(
                                     ..in_sect.data.start + win_start,
                                 offset: 0,
                                 size: win_start - prev_end,
-                                align_log2: piece_align_log2,
+                                align_log2: if first_piece { piece_align_log2 } else { 0 },
                                 zerofill: false,
                                 common_name: None,
                                 patches: Vec::new(),
                                 fixup_slots: Vec::new(),
                                 synth: None,
                             });
+                            first_piece = false;
                         }
                         let piece_size = win_end - win_start;
                         pieces_of_bucket[bi].push(Piece {
@@ -5163,13 +5169,14 @@ fn build_bucket_pieces(
                             in_range: in_sect.data.start + win_start..in_sect.data.start + win_end,
                             offset: 0,
                             size: piece_size,
-                            align_log2: piece_align_log2.max(3),
+                            align_log2: if first_piece { piece_align_log2 } else { 0 },
                             zerofill: false,
                             common_name: None,
                             patches: Vec::new(),
                             fixup_slots: Vec::new(),
                             synth: None,
                         });
+                        first_piece = false;
                         prev_end = win_end;
                     }
                     if prev_end < in_sect.size {
@@ -5180,7 +5187,7 @@ fn build_bucket_pieces(
                                 ..in_sect.data.start + in_sect.size,
                             offset: 0,
                             size: in_sect.size - prev_end,
-                            align_log2: piece_align_log2,
+                            align_log2: if first_piece { piece_align_log2 } else { 0 },
                             zerofill: false,
                             common_name: None,
                             patches: Vec::new(),
@@ -5256,6 +5263,10 @@ fn build_bucket_pieces(
                         }
                     }
                     let mut prev = atom_start;
+                    // Contiguity within the atom (see the whole-section
+                    // window run above): first piece aligns, the rest
+                    // ride flush so in-atom offsets stay true.
+                    let mut first_piece = true;
                     for (win_start, win_end) in windows {
                         if win_start > prev {
                             pieces_of_bucket[bi].push(Piece {
@@ -5264,13 +5275,14 @@ fn build_bucket_pieces(
                                 in_range: in_sect.data.start + prev..in_sect.data.start + win_start,
                                 offset: 0,
                                 size: win_start - prev,
-                                align_log2: piece_align_log2,
+                                align_log2: if first_piece { piece_align_log2 } else { 0 },
                                 zerofill: false,
                                 common_name: None,
                                 patches: Vec::new(),
                                 fixup_slots: Vec::new(),
                                 synth: None,
                             });
+                            first_piece = false;
                         }
                         let piece_size = win_end - win_start;
                         pieces_of_bucket[bi].push(Piece {
@@ -5279,13 +5291,14 @@ fn build_bucket_pieces(
                             in_range: in_sect.data.start + win_start..in_sect.data.start + win_end,
                             offset: 0,
                             size: piece_size,
-                            align_log2: piece_align_log2.max(3),
+                            align_log2: if first_piece { piece_align_log2 } else { 0 },
                             zerofill: false,
                             common_name: None,
                             patches: Vec::new(),
                             fixup_slots: Vec::new(),
                             synth: None,
                         });
+                        first_piece = false;
                         prev = win_end;
                     }
                     if prev < atom_end {
@@ -5295,7 +5308,7 @@ fn build_bucket_pieces(
                             in_range: in_sect.data.start + prev..in_sect.data.start + atom_end,
                             offset: 0,
                             size: atom_end - prev,
-                            align_log2: piece_align_log2,
+                            align_log2: if first_piece { piece_align_log2 } else { 0 },
                             zerofill: false,
                             common_name: None,
                             patches: Vec::new(),
@@ -5363,6 +5376,8 @@ fn build_bucket_pieces(
                     }
                 }
                 let mut prev_end = 0u64;
+                // Contiguity (see the whole-section window run above).
+                let mut first_piece = true;
                 for (win_start, win_end) in windows {
                     if win_start > prev_end {
                         pieces_of_bucket[bi].push(Piece {
@@ -5371,13 +5386,14 @@ fn build_bucket_pieces(
                             in_range: in_sect.data.start + prev_end..in_sect.data.start + win_start,
                             offset: 0,
                             size: win_start - prev_end,
-                            align_log2: piece_align_log2,
+                            align_log2: if first_piece { piece_align_log2 } else { 0 },
                             zerofill: false,
                             common_name: None,
                             patches: Vec::new(),
                             fixup_slots: Vec::new(),
                             synth: None,
                         });
+                        first_piece = false;
                     }
                     let piece_size = win_end - win_start;
                     pieces_of_bucket[bi].push(Piece {
@@ -5386,13 +5402,14 @@ fn build_bucket_pieces(
                         in_range: in_sect.data.start + win_start..in_sect.data.start + win_end,
                         offset: 0,
                         size: piece_size,
-                        align_log2: piece_align_log2.max(3),
+                        align_log2: if first_piece { piece_align_log2 } else { 0 },
                         zerofill: false,
                         common_name: None,
                         patches: Vec::new(),
                         fixup_slots: Vec::new(),
                         synth: None,
                     });
+                    first_piece = false;
                     prev_end = win_end;
                 }
                 if prev_end < in_sect.size {
@@ -5402,7 +5419,7 @@ fn build_bucket_pieces(
                         in_range: in_sect.data.start + prev_end..in_sect.data.start + in_sect.size,
                         offset: 0,
                         size: in_sect.size - prev_end,
-                        align_log2: piece_align_log2,
+                        align_log2: if first_piece { piece_align_log2 } else { 0 },
                         zerofill: false,
                         common_name: None,
                         patches: Vec::new(),
@@ -9355,8 +9372,11 @@ fn piece_align_residue(
         return 0;
     };
     let piece_start = piece.in_range.start.saturating_sub(sect.data.start);
-    let piece_end = piece_start + piece.size;
-    let Some(&fo) = fos.iter().find(|&&fo| fo >= piece_start && fo < piece_end) else {
+    // The run's first slot may sit in a following contiguous piece (the
+    // window runs place one aligned piece per atom/section run and ride
+    // the rest flush): the first piece carries the run's residue from
+    // the first slot at or after its start.
+    let Some(&fo) = fos.iter().find(|&&fo| fo >= piece_start) else {
         return 0;
     };
     (modulus - ((fo - piece_start) % modulus)) % modulus
