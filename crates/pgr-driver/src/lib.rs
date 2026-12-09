@@ -703,7 +703,12 @@ fn universal_family_slice(
 ///
 /// # Errors
 /// [`DriverError::Tbd`] on parse failures, [`DriverError::Io`] on reads.
-pub fn tbd_to_dylib(path: &str, bytes: &[u8], weak: bool, syslibroots: &[String]) -> Result<Dylib, DriverError> {
+pub fn tbd_to_dylib(
+    path: &str,
+    bytes: &[u8],
+    weak: bool,
+    syslibroots: &[String],
+) -> Result<Dylib, DriverError> {
     tbd_to_dylib_cached(path, bytes, weak, None, syslibroots)
 }
 
@@ -760,18 +765,8 @@ pub fn tbd_to_dylib_cached(
         for tbd_path in &tried {
             if let Ok(lib_bytes) = std::fs::read(tbd_path) {
                 if let Ok(lib_tbd) = pgr_format::parse_tbd(&lib_bytes) {
-                    all_exports.extend(
-                        lib_tbd
-                            .exports
-                            .iter()
-                            .map(|s| s.name.clone().into_bytes()),
-                    );
-                    all_exports.extend(
-                        lib_tbd
-                            .re_exports
-                            .iter()
-                            .map(|s| s.as_bytes().to_vec()),
-                    );
+                    all_exports.extend(lib_tbd.exports.iter().map(|s| s.name.clone().into_bytes()));
+                    all_exports.extend(lib_tbd.re_exports.iter().map(|s| s.as_bytes().to_vec()));
                 }
                 break;
             }
@@ -971,7 +966,11 @@ fn resolve_lib_with(
     if let Some(ref mut cache) = resolve_cache {
         if let Some(cached) = cache.get(&cache_key) {
             if debug {
-                eprintln!("[PGR_DEBUG] resolve_lib_with '{}' CACHED: {:?}", name, cached.as_ref().map(|(p, _)| p));
+                eprintln!(
+                    "[PGR_DEBUG] resolve_lib_with '{}' CACHED: {:?}",
+                    name,
+                    cached.as_ref().map(|(p, _)| p)
+                );
             }
             return Ok(cached.clone());
         }
@@ -997,7 +996,12 @@ fn resolve_lib_with(
         }
     }
     if debug {
-        eprintln!("[PGR_DEBUG] resolve_lib_with '{}': trying {} candidates across {} dirs", name, grid.len(), lib_dirs.len());
+        eprintln!(
+            "[PGR_DEBUG] resolve_lib_with '{}': trying {} candidates across {} dirs",
+            name,
+            grid.len(),
+            lib_dirs.len()
+        );
         for (cand, p) in &grid {
             eprintln!("[PGR_DEBUG]   candidate: {} -> {}", cand, p.display());
         }
@@ -1022,7 +1026,11 @@ fn resolve_lib_with(
             })?;
             let result = Some((p.display().to_string(), bytes));
             if debug {
-                eprintln!("[PGR_DEBUG] resolve_lib_with '{}' FOUND: {}", name, p.display());
+                eprintln!(
+                    "[PGR_DEBUG] resolve_lib_with '{}' FOUND: {}",
+                    name,
+                    p.display()
+                );
             }
             if let Some(ref mut cache) = resolve_cache {
                 cache.insert(cache_key, result.clone());
@@ -1088,7 +1096,12 @@ pub fn resolve_framework(
         format!("{name}.framework/{name}"),
     ];
     if debug {
-        eprintln!("[PGR_DEBUG] resolve_framework '{}': trying {} stems across {} dirs", name, stems.len(), framework_dirs.len());
+        eprintln!(
+            "[PGR_DEBUG] resolve_framework '{}': trying {} stems across {} dirs",
+            name,
+            stems.len(),
+            framework_dirs.len()
+        );
     }
     for dir in framework_dirs {
         for stem in &stems {
@@ -1102,7 +1115,11 @@ pub fn resolve_framework(
                     source,
                 })?;
                 if debug {
-                    eprintln!("[PGR_DEBUG] resolve_framework '{}' FOUND: {}", name, p.display());
+                    eprintln!(
+                        "[PGR_DEBUG] resolve_framework '{}' FOUND: {}",
+                        name,
+                        p.display()
+                    );
                 }
                 return Ok(Some((p.display().to_string(), bytes)));
             }
@@ -1375,7 +1392,8 @@ fn link_to_image_recorded(
             }
         }
         let lib_dirs = opts::effective_lib_dirs(&opts.lib_dirs, &opts.syslibroots);
-        let framework_dirs = opts::effective_framework_dirs(&opts.framework_dirs, &opts.syslibroots);
+        let framework_dirs =
+            opts::effective_framework_dirs(&opts.framework_dirs, &opts.syslibroots);
         // DEBUG: print search dirs
         if std::env::var("PGR_DEBUG_RESOLVE").is_ok() {
             eprintln!("[PGR_DEBUG] lib_dirs: {:?}", lib_dirs);
@@ -2419,7 +2437,8 @@ fn prepare_link(opts: &opts::Options) -> Result<(PreparedLink, Option<PoiCache>)
             // M106: a `-needed-l` basename carries the needed mark (the
             // `-l` search is shared, the mark is per name). M110: a
             // `-hidden-l` basename carries the hidden mark the same way.
-            let mut dylib = tbd_to_dylib_cached(&path, &bytes, false, cache.as_ref(), &opts.syslibroots)?;
+            let mut dylib =
+                tbd_to_dylib_cached(&path, &bytes, false, cache.as_ref(), &opts.syslibroots)?;
             dylib.needed = opts.needed_libs.iter().any(|n| n == name);
             dylib.hidden = opts.hidden_libs.iter().any(|n| n == name);
             dylibs.push(dylib);
@@ -2516,7 +2535,13 @@ fn prepare_link(opts: &opts::Options) -> Result<(PreparedLink, Option<PoiCache>)
             None => bytes,
         };
         let mut dylib = if looks_like_tbd(&bytes) {
-            tbd_to_dylib_cached(&path, &bytes, kind == DylibKind::Weak, cache.as_ref(), &opts.syslibroots)?
+            tbd_to_dylib_cached(
+                &path,
+                &bytes,
+                kind == DylibKind::Weak,
+                cache.as_ref(),
+                &opts.syslibroots,
+            )?
         } else if pgr_format::MachHeader64::parse(&bytes)
             .is_ok_and(|h| h.filetype == pgr_format::consts::MH_DYLIB)
         {
@@ -2857,11 +2882,16 @@ fn write_dependency_record(
 /// Extracts linker options from `LC_LINKER_OPTION` load commands in object bytes.
 fn extract_linker_options(bytes: &[u8]) -> Vec<String> {
     let debug = std::env::var("PGR_DEBUG_RESOLVE").is_ok();
-    use pgr_format::{MachHeader64, load_command::{LoadCommandIter, LoadCommandKind}, consts};
+    use pgr_format::{
+        MachHeader64, consts,
+        load_command::{LoadCommandIter, LoadCommandKind},
+    };
     let mut options = Vec::new();
     if let Ok(header) = MachHeader64::parse(bytes) {
         if header.filetype == consts::MH_OBJECT {
-            if let Ok(mut it) = LoadCommandIter::new(bytes, MachHeader64::SIZE, header.ncmds, header.sizeofcmds) {
+            if let Ok(mut it) =
+                LoadCommandIter::new(bytes, MachHeader64::SIZE, header.ncmds, header.sizeofcmds)
+            {
                 while let Ok(Some(cmd)) = it.next_command() {
                     if let LoadCommandKind::LinkerOption = cmd.kind {
                         // LC_LINKER_OPTION: count followed by null-terminated strings
@@ -2870,7 +2900,10 @@ fn extract_linker_options(bytes: &[u8]) -> Vec<String> {
                             continue;
                         }
                         let count = u32::from_le_bytes([
-                            cmd_bytes[8], cmd_bytes[9], cmd_bytes[10], cmd_bytes[11],
+                            cmd_bytes[8],
+                            cmd_bytes[9],
+                            cmd_bytes[10],
+                            cmd_bytes[11],
                         ]) as usize;
                         let mut offset = 12;
                         for _ in 0..count {
@@ -2883,7 +2916,8 @@ fn extract_linker_options(bytes: &[u8]) -> Vec<String> {
                                 .map(|p| offset + p)
                                 .unwrap_or(cmd_bytes.len());
                             if end > offset {
-                                let s = String::from_utf8_lossy(&cmd_bytes[offset..end]).to_string();
+                                let s =
+                                    String::from_utf8_lossy(&cmd_bytes[offset..end]).to_string();
                                 if debug {
                                     eprintln!("[PGR_DEBUG] extract_linker_options: found '{}'", s);
                                 }
@@ -2897,7 +2931,11 @@ fn extract_linker_options(bytes: &[u8]) -> Vec<String> {
         }
     }
     if debug {
-        eprintln!("[PGR_DEBUG] extract_linker_options: returning {} options: {:?}", options.len(), options);
+        eprintln!(
+            "[PGR_DEBUG] extract_linker_options: returning {} options: {:?}",
+            options.len(),
+            options
+        );
     }
     options
 }
@@ -2917,7 +2955,10 @@ fn resolve_linker_options(
 ) -> Result<Vec<Dylib>, DriverError> {
     let debug = std::env::var("PGR_DEBUG_RESOLVE").is_ok();
     if debug {
-        eprintln!("[PGR_DEBUG] resolve_linker_options called with {} options", options.len());
+        eprintln!(
+            "[PGR_DEBUG] resolve_linker_options called with {} options",
+            options.len()
+        );
         eprintln!("[PGR_DEBUG] lib_dirs: {:?}", lib_dirs);
         eprintln!("[PGR_DEBUG] framework_dirs: {:?}", framework_dirs);
     }
@@ -2945,7 +2986,7 @@ fn resolve_linker_options(
                     Some(sliced) => sliced,
                     None => bytes,
                 };
-                let mut dylib = if looks_like_tbd(&bytes) {
+                let dylib = if looks_like_tbd(&bytes) {
                     tbd_to_dylib_cached(&path, &bytes, false, cache, syslibroots)?
                 } else if pgr_format::MachHeader64::parse(&bytes)
                     .is_ok_and(|h| h.filetype == pgr_format::consts::MH_DYLIB)
@@ -2963,7 +3004,14 @@ fn resolve_linker_options(
                 eprintln!("[PGR_DEBUG] Trying -l {}", name);
             }
             let mut probes = Vec::new();
-            if let Some((path, bytes)) = resolve_lib_with(name, lib_dirs, search_order, &mut probes, Some(probe_cache), Some(&mut resolve_cache))? {
+            if let Some((path, bytes)) = resolve_lib_with(
+                name,
+                lib_dirs,
+                search_order,
+                &mut probes,
+                Some(probe_cache),
+                Some(&mut resolve_cache),
+            )? {
                 for probe in &probes {
                     deps.record_not_found(&dep_path(probe))?;
                 }
@@ -2972,7 +3020,7 @@ fn resolve_linker_options(
                     Some(sliced) => sliced,
                     None => bytes,
                 };
-                let mut dylib = if looks_like_tbd(&bytes) {
+                let dylib = if looks_like_tbd(&bytes) {
                     tbd_to_dylib_cached(&path, &bytes, false, cache, syslibroots)?
                 } else if pgr_format::MachHeader64::parse(&bytes)
                     .is_ok_and(|h| h.filetype == pgr_format::consts::MH_DYLIB)

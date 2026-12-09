@@ -5987,14 +5987,23 @@ mod tests {
     #[test]
     fn m7_single_root_keeps_absolute_host_dirs_verbatim() {
         let o = parse(&args(&[
-            "-o", "out",
-            "-L", "/Users/adm/Build/Products/Debug-iphonesimulator",
-            "-L", "/usr/lib/swift",
-            "-syslibroot", "/sdk", "a.o",
-        ])).unwrap();
+            "-o",
+            "out",
+            "-L",
+            "/Users/adm/Build/Products/Debug-iphonesimulator",
+            "-L",
+            "/usr/lib/swift",
+            "-syslibroot",
+            "/sdk",
+            "a.o",
+        ]))
+        .unwrap();
         let dirs = super::effective_lib_dirs(&o.lib_dirs, &o.syslibroots);
         assert!(dirs.contains(&"/sdk/usr/lib/swift".to_string()), "{dirs:?}");
-        assert!(dirs.contains(&"/Users/adm/Build/Products/Debug-iphonesimulator".to_string()), "{dirs:?}");
+        assert!(
+            dirs.contains(&"/Users/adm/Build/Products/Debug-iphonesimulator".to_string()),
+            "{dirs:?}"
+        );
     }
 
     #[test]
