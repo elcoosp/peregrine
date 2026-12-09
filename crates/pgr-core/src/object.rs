@@ -1545,9 +1545,19 @@ impl InputObject {
             }
             ARM64_RELOC_POINTER_TO_GOT => {
                 let target = self.reloc_target(r, &fail)?;
+                // The 4-byte PC-relative shape is Swift's relative
+                // pointer (the `__swift5_typeref` references): ld64
+                // resolves it at link time to `target - slot` and
+                // writes no dyld fixup — the slot-needing GOT pointer
+                // is the 8-byte non-PC-relative shape.
+                let kind = if r.length_log2() == 2 && r.pcrel() {
+                    RelocKind::RipRel32 { embedded: 0 }
+                } else {
+                    RelocKind::PointerToGot
+                };
                 decoded.push(DecodedReloc {
                     offset: r.r_address,
-                    kind: RelocKind::PointerToGot,
+                    kind,
                     target,
                     pcrel: r.pcrel(),
                     length_log2: r.length_log2(),
