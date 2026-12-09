@@ -602,18 +602,18 @@ fn bench_tbd_frozen(c: &mut Criterion) {
     let cache_dir = dir.join("cache");
     opts.cache_dir = Some(cache_dir.display().to_string());
     let cache = pgr_core::PoiCache::open(&cache_dir).unwrap();
-    let _ = pgr_driver::tbd_to_dylib_cached("libBench.tbd", &tbd, false, Some(&cache)).unwrap();
+    let _ = pgr_driver::tbd_to_dylib_cached("libBench.tbd", &tbd, false, Some(&cache), &[]).unwrap();
 
     group.bench_function("libbench_text_parse", |b| {
         b.iter(|| {
-            let d = pgr_driver::tbd_to_dylib("libBench.tbd", &tbd, false).unwrap();
+            let d = pgr_driver::tbd_to_dylib("libBench.tbd", &tbd, false, &[]).unwrap();
             std::hint::black_box(d.exports.len());
         });
     });
     group.bench_function("libbench_frozen_load", |b| {
         b.iter(|| {
             let d =
-                pgr_driver::tbd_to_dylib_cached("libBench.tbd", &tbd, false, Some(&cache)).unwrap();
+                pgr_driver::tbd_to_dylib_cached("libBench.tbd", &tbd, false, Some(&cache), &[]).unwrap();
             std::hint::black_box(d.exports.len());
         });
     });
