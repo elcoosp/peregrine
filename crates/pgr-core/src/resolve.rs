@@ -1745,7 +1745,24 @@ impl Resolution {
             // that references it (ld64 synthesizes the word); no loaded
             // image exports it, so a flat bind would abort in dyld.
             if sym_name == "___dso_handle" {
-                self.add_synthetic_def(crate::ids::StringId(*key));
+                // Field-disjoint insert (the loop borrows `references`):
+                // the same weak common the `add_synthetic_def` face
+                // mints, written inline for the borrow.
+                if !self.defs.contains_key(key) {
+                    self.defs.insert(
+                        *key,
+                        Def {
+                            file: FileId(u32::MAX),
+                            sym: 0,
+                            rank: Rank::Common,
+                            weak: true,
+                            value: 0,
+                            section: None,
+                            common_align: 3,
+                            common_size: 8,
+                        },
+                    );
+                }
                 continue;
             }
             if sym_name == "___isPlatformVersionAtLeast"
