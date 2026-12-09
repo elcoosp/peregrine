@@ -434,9 +434,18 @@ pub fn compute(
         for (si, sect) in obj.sections.iter().enumerate() {
             let init_ptrs = sect.flags & SECTION_TYPE_MASK == S_MOD_INIT_FUNC_POINTERS;
             let term_ptrs = sect.flags & SECTION_TYPE_MASK == S_MOD_TERM_FUNC_POINTERS;
+            // dyld registers the image's protocols from __objc_protolist at
+            // load time; nothing in the image references those atoms, and
+            // the section carries no S_ATTR_NO_DEAD_STRIP in the objects —
+            // ld64 keeps it whole by name, so the mark roots it here too
+            // (an unrooted protolist strips to zero slots and dyld faults
+            // reading them as protocol structs). __objc_protorefs rides
+            // the same treatment: ld64 ships its slots populated.
+            let dyld_protolist = sect.name == "__objc_protolist" || sect.name == "__objc_protorefs";
             if init_ptrs
                 || (cfg.no_dead_strip_inits_and_terms && term_ptrs)
                 || sect.flags & S_ATTR_NO_DEAD_STRIP != 0
+                || dyld_protolist
             {
                 let kind = if init_ptrs {
                     LiveRootKind::InitSection
