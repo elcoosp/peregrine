@@ -7596,7 +7596,13 @@ fn lookup_opt(
                         .partition_point(|(start, _)| *start <= off)
                         .saturating_sub(1);
                     if let Some((start, out)) = atoms.get(at) {
-                        return Ok(Some(out.wrapping_sub(*start)));
+                        // The caller's `+ addend` lands on the symbol's
+                        // compacted address only when the returned base
+                        // carries sym.value (off = addend + sym.value):
+                        // out - start + sym.value + addend == the
+                        // absolute target. (Omitting sym.value dropped
+                        // mid-section local symbols by their own value.)
+                        return Ok(Some(out.wrapping_sub(*start).wrapping_add(sym.value)));
                     }
                     return Err(LinkError::Internal {
                         message: format!(
@@ -7611,7 +7617,7 @@ fn lookup_opt(
                     .get(obj.file.0 as usize)
                     .and_then(|t| sym.section.and_then(|s| t.sects.get(s).copied()))
                 {
-                    Some(v) if v != 0 => Ok(Some(v)),
+                    Some(v) if v != 0 => Ok(Some(v.wrapping_add(sym.value))),
                     _ => Err(LinkError::Internal {
                         message: format!("local symbol section of {} was not placed", obj.name),
                     }),
