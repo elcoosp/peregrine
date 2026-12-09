@@ -516,15 +516,45 @@ pub(crate) fn emit_tile(tile: &mut [u8], lo: u64, ctx: &TileCtx<'_>) -> Result<(
     copy_spans(tile, lo, &ctx.run_spans, "copy run")?;
     copy_spans(tile, lo, &ctx.synth_spans, "synthetic piece")?;
 
-    // 2. relocate: the pre-resolved patch stream (4/8-byte writes never
-    //    straddle a 16 KiB tile: positions are 4/8-aligned and tiles are
-    //    16 KiB multiples — `apply` bounds-checks the slice regardless).
+    // 2. relocate: the pre-resolved patch stream. Instruction patches
+    // (4-byte read-modify-writes at 4-aligned sites) and slot writes
+    // (8-byte at 8-aligned sites) never straddle a 16 KiB tile (tiles are
+    // 16 KiB multiples), but plain 4-byte writes (`Disp32`/`Write32` —
+    // the relative-pointer and 4-byte subtractor fields) may sit at any
+    // offset: a field straddling the boundary splits its head into this
+    // tile and its tail into the next (each tile writes its part before
+    // hashing, so the fused hashes stay exact).
+    let plain_bytes = |op: &PatchOp| -> [u8; 4] {
+        match op {
+            PatchOp::Disp32 { value, .. } => (*value as i32).to_le_bytes(),
+            PatchOp::Write32 { value, .. } => value.to_le_bytes(),
+            _ => [0; 4],
+        }
+    };
     let first_patch = ctx.patches.partition_point(|(at, _)| *at < lo);
     for &(at, op) in &ctx.patches[first_patch..] {
         if at >= hi {
             break;
         }
+        if (matches!(op, PatchOp::Disp32 { .. } | PatchOp::Write32 { .. })
+            && at + 4 > hi
+            && tile.len() as u64 == TILE)
+        {
+            let n = (hi - at) as usize;
+            let bytes = plain_bytes(&op);
+            tile[(at - lo) as usize..].copy_from_slice(&bytes[..n]);
+            continue;
+        }
         reloc::apply(tile, &op, at - lo)?;
+    }
+    // Tails of plain writes that started in the previous tile.
+    let tail_start = ctx.patches.partition_point(|(at, _)| *at + 4 <= lo);
+    for &(at, op) in &ctx.patches[tail_start..first_patch] {
+        if matches!(op, PatchOp::Disp32 { .. } | PatchOp::Write32 { .. }) {
+            let skip = (lo - at) as usize;
+            let bytes = plain_bytes(&op);
+            tile[..4 - skip].copy_from_slice(&bytes[skip..]);
+        }
     }
 
     // 3. chains: page-local by construction (TDD §7.4).
