@@ -1879,6 +1879,7 @@ fn scan_needs(
     res: &mut Resolution,
     interner: &Interner,
     live: &crate::deadstrip::LiveSet,
+    cfg: &LinkConfig,
 ) -> Result<SynthNeeds, LinkError> {
     let mut needs = SynthNeeds::default();
     for obj in objects {
@@ -2134,6 +2135,20 @@ fn scan_needs(
                 }
             }
         }
+    }
+    // The entry seam: an executable whose entry symbol is defined by a
+    // linked dylib (the appex `_NSExtensionMain` shape) enters through a
+    // synthesized stub, exactly like an external call site — ld64
+    // writes the same trampoline and points `LC_MAIN` at it. An entry
+    // symbol defined nowhere still refuses at resolution below.
+    if cfg.filetype.is_executable()
+        && let Some(entry_id) = interner.lookup(cfg.entry_symbol.as_bytes())
+        && res.def(entry_id).is_none()
+        && (res.dylib_ordinal(entry_id).is_some()
+            || res.is_dynamic_lookup(entry_id)
+            || res.is_loader_export(entry_id))
+    {
+        needs.push_stub(entry_id);
     }
     Ok(needs)
 }
@@ -3776,7 +3791,7 @@ pub fn layout(
         &defined_class_bases,
     )?;
     // M2: GOT/stub synthesis needs (first-use scan over every relocation).
-    let needs = scan_needs(objects, res, interner, live)?;
+    let needs = scan_needs(objects, res, interner, live, cfg)?;
     // M10 rung 5, slice 2: the arm64 machine-code lanes cannot ride the
     // x86_64 family this rung — `__stubs`/`__objc_stubs` entries are
     // arm64 words (TDD §3.4), and the Branch26 callsites that plan them
@@ -4400,6 +4415,9 @@ pub fn layout(
             .def_addr
             .get(&entry_id.0)
             .copied()
+            // The dylib-defined entry rides its synthesized stub (the
+            // scan planned it above); `LC_MAIN` points at the stub.
+            .or_else(|| state.stub_addr.get(&entry_id.0).copied())
             .ok_or(LinkError::Symbol {
                 name: cfg.entry_symbol.clone(),
                 message: format!(
