@@ -7039,6 +7039,25 @@ fn atom_or_section_addr(
 }
 
 /// Resolves one relocation into a static patch or a fixup slot.
+/// Scale for a PAGEOFF12-family immediate, read from the instruction
+/// at the reloc site: LDR/STR (immediate, unsigned offset) encodes
+/// imm12 scaled by the access size in bits 31:30; ADD (immediate)
+/// pageoff form is unscaled. The reloc length field does not carry
+/// this — clang writes length 2 for GOT-load pageoff relocs next to
+/// 64-bit LDR instructions, so scaling by it doubles the offset.
+fn pageoff_scale(obj: &InputObject, in_sect: &crate::object::InputSection, offset: u32) -> u32 {
+    let at = in_sect.data.start as usize + offset as usize;
+    let Some(bytes) = obj.bytes.get(at..at + 4) else {
+        return 0;
+    };
+    let word = u32::from_le_bytes(bytes.try_into().unwrap());
+    if word & 0x3F00_0000 == 0x3900_0000 {
+        (word >> 30) & 3
+    } else {
+        0
+    }
+}
+
 fn resolve_reloc(
     obj: &InputObject,
     in_sect_idx: usize,
@@ -7143,7 +7162,7 @@ fn resolve_reloc(
                 })?;
             patches.push(PatchOp::PageOff12 {
                 in_offset: r.offset,
-                imm12: (target & 0xFFF) as u32,
+                imm12: ((target & 0xFFF) >> pageoff_scale(obj, in_sect, r.offset)) as u32,
             });
         }
         RelocKind::GotLoadPage21 { .. } => {
@@ -7185,10 +7204,11 @@ fn resolve_reloc(
                     ),
                 })?;
             // LDR (immediate, unsigned offset): imm12 is scaled by the
-            // access size (8 bytes for a 64-bit GOT load).
+            // access size read from the instruction (the reloc length
+            // field is 2 next to 64-bit GOT loads in clang output).
             patches.push(PatchOp::PageOff12 {
                 in_offset: r.offset,
-                imm12: ((slot & 0xFFF) >> r.length_log2) as u32,
+                imm12: ((slot & 0xFFF) >> pageoff_scale(obj, in_sect, r.offset)) as u32,
             });
         }
         RelocKind::TlvpLoadPage21 => {
@@ -7205,10 +7225,10 @@ fn resolve_reloc(
         RelocKind::TlvpLoadPageOff12 => {
             let target = lookup(obj, r.target, 0, space)?;
             // LDR (immediate, unsigned offset): imm12 scaled by the
-            // access size (8 bytes for an X-register descriptor load).
+            // access size read from the instruction.
             patches.push(PatchOp::PageOff12 {
                 in_offset: r.offset,
-                imm12: ((target & 0xFFF) >> r.length_log2) as u32,
+                imm12: ((target & 0xFFF) >> pageoff_scale(obj, in_sect, r.offset)) as u32,
             });
         }
         RelocKind::PointerToGot => {
