@@ -1938,6 +1938,29 @@ fn scan_needs(
                         }
                     }
                 }
+                // Typeref TypeMetadata symbolic references indirect
+                // through a GOT cell for the metadata (ld64's shape: the
+                // runtime resolver dereferences the pointed-to slot).
+                // The anchor is the `_symbolic` stab label; plan the
+                // minuend's GOT slot here, whatever the anchor's target
+                // kind (extern or per-object local stab copy).
+                if in_sect.name == "__swift5_typeref"
+                    && let RelocKind::Subtractor { minuend } = r.kind
+                    && let RelocTarget::Extern(mid) = minuend
+                {
+                    let anchor_name = match r.target {
+                        RelocTarget::Extern(aid) => interner.name(aid),
+                        RelocTarget::Local(sym_idx) => obj
+                            .symbols
+                            .get(sym_idx)
+                            .map_or_else(String::new, |s| interner.name(s.name)),
+                        RelocTarget::Section(_) => String::new(),
+                    };
+                    if anchor_name.starts_with("_symbolic") {
+                        needs.push_got(mid);
+                        continue;
+                    }
+                }
                 let RelocTarget::Extern(id) = r.target else {
                     continue;
                 };
@@ -7425,7 +7448,37 @@ fn resolve_reloc(
             });
         }
         RelocKind::Subtractor { minuend } => {
-            let minuend_v = lookup(obj, minuend, 0, space)?;
+            // Typeref TypeMetadata symbolic references (`_symbolic`
+            // anchor): the field names the metadata's GOT cell, which
+            // scan_needs planned — the runtime resolver dereferences
+            // the cell to reach the metadata record.
+            let symbolic_got = in_sect.name == "__swift5_typeref"
+                && match r.target {
+                    RelocTarget::Extern(aid) => space.interner.name(aid).starts_with("_symbolic"),
+                    RelocTarget::Local(sym_idx) => obj
+                        .symbols
+                        .get(sym_idx)
+                        .is_some_and(|s| space.interner.name(s.name).starts_with("_symbolic")),
+                    RelocTarget::Section(_) => false,
+                };
+            let minuend_v = if symbolic_got {
+                match minuend {
+                    RelocTarget::Extern(mid) => {
+                        space.got_slot_addr.get(&mid.0).copied().ok_or_else(|| {
+                            LinkError::Internal {
+                                message: format!(
+                                    "typeref symbolic reference to \"{}\" has no GOT slot \
+                                 (scan/synthesis mismatch)",
+                                    space.interner.name(mid)
+                                ),
+                            }
+                        })?
+                    }
+                    _ => lookup(obj, minuend, 0, space)?,
+                }
+            } else {
+                lookup(obj, minuend, 0, space)?
+            };
             let subtrahend_v = lookup_anchor(obj, r.target, space)?;
             let at = in_sect.data.start as usize + r.offset as usize;
             // The pair's width is the pair member's (the arm64 pairs are

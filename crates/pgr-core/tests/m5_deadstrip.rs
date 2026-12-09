@@ -604,3 +604,122 @@ fn swift_registration_sections_are_dead_strip_roots() {
         );
     }
 }
+
+/// Typeref TypeMetadata symbolic references (`_symbolic` stab anchors)
+/// indirect through a GOT cell for the metadata: the runtime resolver
+/// dereferences the pointed-to slot, so the field must name the cell,
+/// not the metadata record (ld64's encoding).
+#[test]
+fn typeref_symbolic_references_indirect_through_got() {
+    use pgr_core::layout::PatchOp;
+    use pgr_format::consts::{ARM64_RELOC_SUBTRACTOR, ARM64_RELOC_UNSIGNED, RELOC_LENGTH_4};
+
+    let mut main = ObjectBuilder::new("main.o").set_subsections_via_symbols(true);
+    let text = main.add_section(ObjectSection::text(
+        "__text",
+        [0xD65F_03C0u32.to_le_bytes()].concat(),
+        vec![],
+    ));
+    main.add_symbol(ObjectSymbol::Defined {
+        name: "_main".into(),
+        section_index: text,
+        value: 0,
+        weak: false,
+    });
+
+    let mut types = ObjectBuilder::new("types.o").set_subsections_via_symbols(true);
+    let constg = types.add_section(ObjectSection::rodata(
+        "__constg_swiftt",
+        vec![0u8; 16],
+        vec![],
+    ));
+    let meta = types.add_symbol(ObjectSymbol::Defined {
+        name: "_meta".into(),
+        section_index: constg,
+        value: 0,
+        weak: false,
+    });
+    let typeref = types.add_section(ObjectSection::rodata(
+        "__swift5_typeref",
+        vec![0u8; 4],
+        vec![],
+    ));
+    types.section_mut(typeref).align_log2 = 2;
+    let stab = types.add_symbol(ObjectSymbol::LocalDefined {
+        name: "_symbolic _____ _meta".into(),
+        section_index: typeref,
+        value: 0,
+    });
+    types.section_mut(typeref).relocs = vec![
+        ObjectReloc {
+            offset: 0,
+            symbolnum: types.sym_index(stab),
+            pcrel: false,
+            length_log2: RELOC_LENGTH_4,
+            extern_: true,
+            rtype: ARM64_RELOC_SUBTRACTOR,
+        },
+        ObjectReloc {
+            offset: 0,
+            symbolnum: types.sym_index(meta),
+            pcrel: false,
+            length_log2: RELOC_LENGTH_4,
+            extern_: true,
+            rtype: ARM64_RELOC_UNSIGNED,
+        },
+    ];
+    let _ = typeref;
+
+    let cfg = LinkConfig {
+        ident: "typeref-symbolic-got".into(),
+        ..LinkConfig::default()
+    };
+    let result = link_with(
+        &[
+            LinkInput {
+                name: "main.o".into(),
+                bytes: main.build().unwrap(),
+            },
+            LinkInput {
+                name: "types.o".into(),
+                bytes: types.build().unwrap(),
+            },
+        ],
+        &[],
+        &cfg,
+        Parallelism::Auto,
+    )
+    .unwrap();
+
+    let placed = result
+        .layout
+        .sections
+        .iter()
+        .find(|s| s.name == "__swift5_typeref")
+        .expect("__swift5_typeref missing from the layout");
+    let piece = placed
+        .pieces
+        .iter()
+        .find(|p| p.file.0 == 1)
+        .expect("typeref piece missing");
+    let PatchOp::Disp32 { in_offset, value } = piece
+        .patches
+        .iter()
+        .find(|p| matches!(p, PatchOp::Disp32 { .. }))
+        .expect("typeref field carries no Disp32 patch")
+    else {
+        panic!("typeref patch is not Disp32");
+    };
+    let field_addr = (placed.vm_addr + piece.offset + u64::from(*in_offset)) as i64;
+    let target = field_addr + *value;
+    let got = result
+        .layout
+        .sections
+        .iter()
+        .find(|s| s.name == "__got")
+        .expect("__got missing from the layout");
+    assert!(
+        target >= got.vm_addr as i64 && target < (got.vm_addr + got.size) as i64,
+        "symbolic reference must name a GOT cell, landed at {target:#x}"
+    );
+}
