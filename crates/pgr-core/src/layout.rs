@@ -1886,9 +1886,15 @@ fn scan_needs(
             for r in &in_sect.relocs {
                 // Debug: trace all Branch26 relocations for StateObject
                 if matches!(r.kind, RelocKind::Branch26) {
-                    let name = interner.name(match r.target { RelocTarget::Extern(id) => id, _ => continue });
+                    let name = interner.name(match r.target {
+                        RelocTarget::Extern(id) => id,
+                        _ => continue,
+                    });
                     if name.contains("StateObject") && name.contains("projectedValue") {
-                        eprintln!("[PGR_DEBUG_STUB] Found Branch26 for projectedValue: {} (file={}, si={}, offset={:#x})", name, obj.name, si, r.offset);
+                        eprintln!(
+                            "[PGR_DEBUG_STUB] Found Branch26 for projectedValue: {} (file={}, si={}, offset={:#x})",
+                            name, obj.name, si, r.offset
+                        );
                     }
                 }
                 // Dead atoms contribute nothing (M5/D12): their references
@@ -1902,9 +1908,15 @@ fn scan_needs(
                         let atom_start = ranges[idx].start;
                         let is_dead = live.is_atom_dead(obj.file.0, si, atom_start);
                         if is_dead {
-                            let name = interner.name(match r.target { RelocTarget::Extern(id) => id, _ => continue });
+                            let name = interner.name(match r.target {
+                                RelocTarget::Extern(id) => id,
+                                _ => continue,
+                            });
                             if name.contains("StateObject") && name.contains("projectedValue") {
-                                eprintln!("[PGR_DEBUG_STUB] SKIPPING dead atom: {} (file={}, si={}, offset={:#x}, atom_start={:#x})", name, obj.name, si, r.offset, atom_start);
+                                eprintln!(
+                                    "[PGR_DEBUG_STUB] SKIPPING dead atom: {} (file={}, si={}, offset={:#x}, atom_start={:#x})",
+                                    name, obj.name, si, r.offset, atom_start
+                                );
                             }
                             continue;
                         }
@@ -1915,7 +1927,11 @@ fn scan_needs(
                 };
                 let name = interner.name(id);
                 if name.contains("StateObject") && name.contains("projectedValue") {
-                    eprintln!("[PGR_DEBUG_STUB] Checking def for: {} -> res.def={:?}", name, res.def(id).is_some());
+                    eprintln!(
+                        "[PGR_DEBUG_STUB] Checking def for: {} -> res.def={:?}",
+                        name,
+                        res.def(id).is_some()
+                    );
                 }
                 if res.def(id).is_some() {
                     // Locally defined: GOT-kind relocs still demand a slot
@@ -2027,7 +2043,10 @@ fn scan_needs(
                     RelocKind::Branch26 => {
                         let name = interner.name(id);
                         if name.contains("SwiftUI") || name.contains("StateObject") {
-                            eprintln!("[PGR_DEBUG_STUB] push_stub for Branch26: {} (file={}, si={}, offset={:#x})", name, obj.name, si, r.offset);
+                            eprintln!(
+                                "[PGR_DEBUG_STUB] push_stub for Branch26: {} (file={}, si={}, offset={:#x})",
+                                name, obj.name, si, r.offset
+                            );
                         }
                         needs.push_stub(id);
                     }
@@ -2142,7 +2161,9 @@ fn scan_branch_overflow(
             if delta.abs() <= crate::thunks::BRANCH26_RANGE {
                 continue;
             }
-            let sect_start = objects[fp.piece.file.0 as usize].sections[fp.piece.in_sect].data.start;
+            let sect_start = objects[fp.piece.file.0 as usize].sections[fp.piece.in_sect]
+                .data
+                .start;
             let sect_off = (fp.piece.in_range.start - sect_start) + u64::from(*in_offset);
             let site = (fp.piece.file.0, fp.piece.in_sect, sect_off as u32);
             if planned.iter().any(|v| v.site == site) || specs.iter().any(|v| v.site == site) {
@@ -3892,12 +3913,18 @@ pub fn layout(
             for (off, kind) in &fp.piece.fixup_slots {
                 let vaddr = fp.addr + u64::from(*off);
                 if vaddr % 8 != 0 {
-                    eprintln!("[PGR_DEBUG_FIXUP2] Unaligned fixup in piece: piece.file={:?}, piece.in_sect={}, piece.in_range={:?}, fp.addr={:#x}, off={}, vaddr={:#x}, kind={:?}", fp.piece.file, fp.piece.in_sect, fp.piece.in_range, fp.addr, off, vaddr, kind);
+                    eprintln!(
+                        "[PGR_DEBUG_FIXUP2] Unaligned fixup in piece: piece.file={:?}, piece.in_sect={}, piece.in_range={:?}, fp.addr={:#x}, off={}, vaddr={:#x}, kind={:?}",
+                        fp.piece.file,
+                        fp.piece.in_sect,
+                        fp.piece.in_range,
+                        fp.addr,
+                        off,
+                        vaddr,
+                        kind
+                    );
                 }
-                slots.push(FixupSlot {
-                    vaddr,
-                    kind: *kind,
-                });
+                slots.push(FixupSlot { vaddr, kind: *kind });
             }
         }
         let segs: Vec<(u64, u64, u64)> = state
@@ -5033,8 +5060,7 @@ fn build_bucket_pieces(
                         })
                         .map(|r| u64::from(r.offset))
                         .collect();
-                    if !fixup_offsets.is_empty() {
-                    }
+                    if !fixup_offsets.is_empty() {}
                     // Build 8-byte-aligned windows for each chained fixup.
                     let mut windows: Vec<(u64, u64)> = Vec::new();
                     for &fo in &fixup_offsets {
@@ -5058,7 +5084,8 @@ fn build_bucket_pieces(
                             pieces_of_bucket[bi].push(Piece {
                                 file: obj.file,
                                 in_sect: si,
-                                in_range: in_sect.data.start + prev_end..in_sect.data.start + win_start,
+                                in_range: in_sect.data.start + prev_end
+                                    ..in_sect.data.start + win_start,
                                 offset: 0,
                                 size: win_start - prev_end,
                                 align_log2: piece_align_log2,
@@ -5089,7 +5116,8 @@ fn build_bucket_pieces(
                         pieces_of_bucket[bi].push(Piece {
                             file: obj.file,
                             in_sect: si,
-                            in_range: in_sect.data.start + prev_end..in_sect.data.start + in_sect.size,
+                            in_range: in_sect.data.start + prev_end
+                                ..in_sect.data.start + in_sect.size,
                             offset: 0,
                             size: in_sect.size - prev_end,
                             align_log2: piece_align_log2,
@@ -5235,6 +5263,14 @@ fn build_bucket_pieces(
             // created (no live atoms in this section), emit whole-section
             // pieces with fixup splitting so the section gets placed and
             // its relocations are handled.
+            // Only create fallback pieces if the section has NO non-dead atoms
+            // (i.e., all atoms were dead-stripped). If the section has atoms
+            // but they're all folded (ICF), we intentionally omit them - the
+            // canonical copy in another file will be used.
+            let has_non_dead_atoms = obj
+                .atoms_of(si)
+                .iter()
+                .any(|r| !live.is_atom_dead(obj.file.0, si, r.start));
             let section_piece_count = pieces_of_bucket[bi]
                 .iter()
                 .filter(|p| p.file == obj.file && p.in_sect == si)
@@ -5314,7 +5350,9 @@ fn build_bucket_pieces(
                         synth: None,
                     });
                 }
-            } else if section_piece_count == 0 {
+            } else if section_piece_count == 0 && !has_non_dead_atoms {
+                // Section has no non-dead atoms at all (empty or fully dead-stripped):
+                // emit a whole-section piece so relocations can be handled.
                 pieces_of_bucket[bi].push(Piece {
                     file: obj.file,
                     in_sect: si,
@@ -5542,7 +5580,10 @@ fn place(
         .iter()
         .position(|(seg, name, _, _)| seg == "__TEXT" && name == "__stubs")
     {
-        eprintln!("[PGR_DEBUG_STUB] Creating __stubs pieces: {} stubs needed", needs.stubs.len());
+        eprintln!(
+            "[PGR_DEBUG_STUB] Creating __stubs pieces: {} stubs needed",
+            needs.stubs.len()
+        );
         for id in &needs.stubs {
             let name = interner.name(*id);
             if name.contains("SwiftUI") || name.contains("StateObject") {
@@ -5972,7 +6013,10 @@ fn place(
                     SynthKind::StubSlot { name } => {
                         let sym_name = interner.name(name);
                         if sym_name.contains("SwiftUI") || sym_name.contains("StateObject") {
-                            eprintln!("[PGR_DEBUG_STUB] stub_addr insert: {} -> {:#x}", sym_name, addr);
+                            eprintln!(
+                                "[PGR_DEBUG_STUB] stub_addr insert: {} -> {:#x}",
+                                sym_name, addr
+                            );
                         }
                         stub_addr.insert(name.0, addr);
                     }
@@ -6355,7 +6399,11 @@ fn resolve_all(
                                 // Local (private extern) symbol - use the symbol name from
                                 // the object's symbol table
                                 if sym_idx < obj.symbols.len() {
-                                    format!("{}:{} (local)", obj.name, interner.name(obj.symbols[sym_idx].name))
+                                    format!(
+                                        "{}:{} (local)",
+                                        obj.name,
+                                        interner.name(obj.symbols[sym_idx].name)
+                                    )
                                 } else {
                                     format!("{}:local[{sym_idx}]", obj.name)
                                 }
@@ -7174,11 +7222,13 @@ fn lookup_opt(
                 if let Some(sect) = sym.section
                     && let Some(atoms) = space.atom_addr.get(&(obj.file.0, sect))
                 {
-                    let off = u64::try_from(addend + sym.value as i64).map_err(|_| LinkError::Layout {
-                        message: format!(
-                            "negative addend ({addend}) into local symbol of {}",
-                            obj.name
-                        ),
+                    let off = u64::try_from(addend + sym.value as i64).map_err(|_| {
+                        LinkError::Layout {
+                            message: format!(
+                                "negative addend ({addend}) into local symbol of {}",
+                                obj.name
+                            ),
+                        }
                     })?;
                     let at = atoms
                         .partition_point(|(start, _)| *start <= off)
@@ -7197,9 +7247,7 @@ fn lookup_opt(
                 match space
                     .resolved
                     .get(obj.file.0 as usize)
-                    .and_then(|t| {
-                        sym.section.and_then(|s| t.sects.get(s).copied())
-                    })
+                    .and_then(|t| sym.section.and_then(|s| t.sects.get(s).copied()))
                 {
                     Some(v) if v != 0 => Ok(Some(v)),
                     _ => Err(LinkError::Internal {
@@ -7249,7 +7297,10 @@ fn lookup(
                         obj.name
                     )
                 } else {
-                    format!("undefined local symbol index {sym_idx} (referenced from {})", obj.name)
+                    format!(
+                        "undefined local symbol index {sym_idx} (referenced from {})",
+                        obj.name
+                    )
                 }
             }
         },
