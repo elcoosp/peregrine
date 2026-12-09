@@ -4799,8 +4799,10 @@ fn build_resolved_tables(
     let mut common_addr: Vec<Vec<(usize, u64)>> = vec![Vec::new(); objects.len()];
     for (id, def) in res.definitions() {
         if def.rank == Rank::Common && def.section.is_none() {
-            if let Some(&addr) = def_addr.get(&id.0) {
-                common_addr[def.file.0 as usize].push((def.sym, addr));
+            if let Some(&addr) = def_addr.get(&id.0)
+                && let Some(slot) = common_addr.get_mut(def.file.0 as usize)
+            {
+                slot.push((def.sym, addr));
             }
         }
     }
