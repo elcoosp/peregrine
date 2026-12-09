@@ -1765,14 +1765,26 @@ impl Resolution {
                 }
                 continue;
             }
-            if sym_name == "___isPlatformVersionAtLeast"
-                && self
-                    .dylibs
-                    .iter()
-                    .any(|d| d.install_name.contains("swiftCore"))
-            {
-                self.dynamic_lookups.insert(*key);
-                continue;
+            if sym_name == "___isPlatformVersionAtLeast" {
+                // libSystem exports the availability helper but no
+                // `.tbd` stub lists it; ld64 binds it against
+                // libSystem's two-level ordinal directly. A flat bind
+                // aborts in dyld (the symbol is not findable flat).
+                let mut visible = 0u16;
+                let mut ordinal = None;
+                for d in &self.dylibs {
+                    if !d.hidden {
+                        visible += 1;
+                    }
+                    if d.install_name.contains("libSystem") {
+                        ordinal = Some(visible);
+                        break;
+                    }
+                }
+                if let Some(ordinal) = ordinal {
+                    self.dylib_exports.insert(*key, ordinal);
+                    continue;
+                }
             }
             if (sym_name == "_OBJC_CLASS_$__TtCs12_SwiftObject"
                 || sym_name == "_OBJC_METACLASS_$__TtCs12_SwiftObject")
