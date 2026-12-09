@@ -301,49 +301,27 @@ pub fn compute(
                 let idx = starts[fi][si]
                     .partition_point(|&s| s <= at)
                     .saturating_sub(1);
-                match r.target {
-                    RelocTarget::Extern(id) => {
-                        if let Some(def) = res.def(id) {
-                            if def.rank == Rank::Common {
-                                per_atom_commons[idx].push(id.0);
-                            } else if let Some(target) = def_node(def) {
-                                per_atom[idx].push(Edge {
-                                    target,
-                                    via: Some(id),
-                                    site: crate::revindex::RefSite {
-                                        file: obj.file,
-                                        in_sect: si,
-                                        offset: u64::from(r.offset),
-                                    },
-                                });
-                            }
-                        }
-                    }
-                    RelocTarget::Section(tsi) => {
-                        let addend = addend_of(obj, si, r);
-                        if let Some(target) = node_of(fi as u32, tsi as u32, addend) {
-                            per_atom[idx].push(Edge {
-                                target,
-                                via: None,
-                                site: crate::revindex::RefSite {
-                                    file: obj.file,
-                                    in_sect: si,
-                                    offset: u64::from(r.offset),
-                                },
-                            });
-                        }
-                    }
-                    RelocTarget::Local(sym_idx) => {
-                        // Local (private extern) symbol within the same object file.
-                        // Resolve to its section and value, then find the containing atom.
-                        if sym_idx < obj.symbols.len() {
-                            let sym = &obj.symbols[sym_idx];
-                            if let Some(sect) = sym.section {
-                                let addend = sym.value;
-                                if let Some(target) = node_of(fi as u32, sect as u32, addend) {
+                // A subtractor pair references both members: its
+                // subtrahend anchor (`target`) and the minuend the
+                // relative pointer names — edge both targets so neither
+                // side's definition dies under a live pair atom.
+                let pair_targets = [
+                    Some(r.target),
+                    match r.kind {
+                        crate::object::RelocKind::Subtractor { minuend } => Some(minuend),
+                        _ => None,
+                    },
+                ];
+                for pair_target in pair_targets.into_iter().flatten() {
+                    match pair_target {
+                        RelocTarget::Extern(id) => {
+                            if let Some(def) = res.def(id) {
+                                if def.rank == Rank::Common {
+                                    per_atom_commons[idx].push(id.0);
+                                } else if let Some(target) = def_node(def) {
                                     per_atom[idx].push(Edge {
                                         target,
-                                        via: None,
+                                        via: Some(id),
                                         site: crate::revindex::RefSite {
                                             file: obj.file,
                                             in_sect: si,
@@ -353,26 +331,42 @@ pub fn compute(
                                 }
                             }
                         }
+                        RelocTarget::Section(tsi) => {
+                            let addend = addend_of(obj, si, r);
+                            if let Some(target) = node_of(fi as u32, tsi as u32, addend) {
+                                per_atom[idx].push(Edge {
+                                    target,
+                                    via: None,
+                                    site: crate::revindex::RefSite {
+                                        file: obj.file,
+                                        in_sect: si,
+                                        offset: u64::from(r.offset),
+                                    },
+                                });
+                            }
+                        }
+                        RelocTarget::Local(sym_idx) => {
+                            // Local (private extern) symbol within the same object file.
+                            // Resolve to its section and value, then find the containing atom.
+                            if sym_idx < obj.symbols.len() {
+                                let sym = &obj.symbols[sym_idx];
+                                if let Some(sect) = sym.section {
+                                    let addend = sym.value;
+                                    if let Some(target) = node_of(fi as u32, sect as u32, addend) {
+                                        per_atom[idx].push(Edge {
+                                            target,
+                                            via: None,
+                                            site: crate::revindex::RefSite {
+                                                file: obj.file,
+                                                in_sect: si,
+                                                offset: u64::from(r.offset),
+                                            },
+                                        });
+                                    }
+                                }
+                            }
+                        }
                     }
-                }
-                // A subtractor pair also references its minuend — the
-                // in-image target the relative pointer names — so that
-                // definition stays alive with the pair's atom.
-                if let crate::object::RelocKind::Subtractor { minuend } = r.kind
-                    && let RelocTarget::Extern(mid) = minuend
-                    && let Some(def) = res.def(mid)
-                    && def.rank != Rank::Common
-                    && let Some(target) = def_node(def)
-                {
-                    per_atom[idx].push(Edge {
-                        target,
-                        via: Some(mid),
-                        site: crate::revindex::RefSite {
-                            file: obj.file,
-                            in_sect: si,
-                            offset: u64::from(r.offset),
-                        },
-                    });
                 }
             }
             f_edges.push(per_atom);
