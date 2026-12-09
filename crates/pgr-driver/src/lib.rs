@@ -1040,7 +1040,7 @@ fn resolve_lib_with(
         not_found.push(p.display().to_string());
     }
     if debug {
-        eprintln!("[PGR_DEBUG] resolve_lib_with '{}' NOT FOUND", name);
+        eprintln!("[PGR_DEBUG] resolve_lib_with '{name}' NOT FOUND");
     }
     let result = None;
     if let Some(ref mut cache) = resolve_cache {
@@ -1127,7 +1127,7 @@ pub fn resolve_framework(
         }
     }
     if debug {
-        eprintln!("[PGR_DEBUG] resolve_framework '{}' NOT FOUND", name);
+        eprintln!("[PGR_DEBUG] resolve_framework '{name}' NOT FOUND");
     }
     Ok(None)
 }
@@ -1368,18 +1368,16 @@ fn link_to_image_recorded(
         // -framework/-l pairs together. Multiple object files may embed
         // the same LC_LINKER_OPTION; resolving each duplicate wastes time.
         let mut deduped = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen_opts = std::collections::HashSet::new();
         let mut i = 0;
         while i < all_linker_options.len() {
             let opt = &all_linker_options[i];
             let key = if opt == "-framework" && i + 1 < all_linker_options.len() {
                 format!("-framework\0{}", all_linker_options[i + 1])
-            } else if opt.starts_with("-l") {
-                opt.clone()
             } else {
                 opt.clone()
             };
-            if seen.insert(key.clone()) {
+            if seen_opts.insert(key.clone()) {
                 deduped.push(opt.clone());
                 if opt == "-framework" && i + 1 < all_linker_options.len() {
                     deduped.push(all_linker_options[i + 1].clone());
@@ -1396,9 +1394,9 @@ fn link_to_image_recorded(
             opts::effective_framework_dirs(&opts.framework_dirs, &opts.syslibroots);
         // DEBUG: print search dirs
         if std::env::var("PGR_DEBUG_RESOLVE").is_ok() {
-            eprintln!("[PGR_DEBUG] lib_dirs: {:?}", lib_dirs);
-            eprintln!("[PGR_DEBUG] framework_dirs: {:?}", framework_dirs);
-            eprintln!("[PGR_DEBUG] all_linker_options (deduped): {:?}", deduped);
+            eprintln!("[PGR_DEBUG] lib_dirs: {lib_dirs:?}");
+            eprintln!("[PGR_DEBUG] framework_dirs: {framework_dirs:?}");
+            eprintln!("[PGR_DEBUG] all_linker_options (deduped): {deduped:?}");
         }
         let probe_cache = ProbeCache::default();
         let cpu = opts.config.cpu;
@@ -1415,14 +1413,14 @@ fn link_to_image_recorded(
         )?;
         // Deduplicate the union of explicit and autolinked dylibs by canonical
         // install_name: ld64 emits one LC_LOAD_DYLIB per install_name.
-        let mut seen: std::collections::HashSet<String> = prepared
+        let mut seen_dylibs: std::collections::HashSet<String> = prepared
             .config
             .dylibs
             .iter()
             .map(|d| d.install_name.clone())
             .collect();
         for d in extra_dylibs {
-            if seen.insert(d.install_name.clone()) {
+            if seen_dylibs.insert(d.install_name.clone()) {
                 prepared.config.dylibs.push(d);
             }
         }
@@ -2881,11 +2879,11 @@ fn write_dependency_record(
 
 /// Extracts linker options from `LC_LINKER_OPTION` load commands in object bytes.
 fn extract_linker_options(bytes: &[u8]) -> Vec<String> {
-    let debug = std::env::var("PGR_DEBUG_RESOLVE").is_ok();
     use pgr_format::{
         MachHeader64, consts,
         load_command::{LoadCommandIter, LoadCommandKind},
     };
+    let debug = std::env::var("PGR_DEBUG_RESOLVE").is_ok();
     let mut options = Vec::new();
     if let Ok(header) = MachHeader64::parse(bytes) {
         if header.filetype == consts::MH_OBJECT {
@@ -2913,13 +2911,12 @@ fn extract_linker_options(bytes: &[u8]) -> Vec<String> {
                             let end = cmd_bytes[offset..]
                                 .iter()
                                 .position(|&b| b == 0)
-                                .map(|p| offset + p)
-                                .unwrap_or(cmd_bytes.len());
+                                .map_or(cmd_bytes.len(), |p| offset + p);
                             if end > offset {
                                 let s =
                                     String::from_utf8_lossy(&cmd_bytes[offset..end]).to_string();
                                 if debug {
-                                    eprintln!("[PGR_DEBUG] extract_linker_options: found '{}'", s);
+                                    eprintln!("[PGR_DEBUG] extract_linker_options: found '{s}'");
                                 }
                                 options.push(s);
                             }
@@ -2940,7 +2937,7 @@ fn extract_linker_options(bytes: &[u8]) -> Vec<String> {
     options
 }
 
-/// Resolves linker options (from LC_LINKER_OPTION) to dylibs using the
+/// Resolves linker options (from `LC_LINKER_OPTION`) to dylibs using the
 /// same search logic as command-line `-l` and `-framework` flags.
 fn resolve_linker_options(
     options: &[String],
@@ -2959,8 +2956,8 @@ fn resolve_linker_options(
             "[PGR_DEBUG] resolve_linker_options called with {} options",
             options.len()
         );
-        eprintln!("[PGR_DEBUG] lib_dirs: {:?}", lib_dirs);
-        eprintln!("[PGR_DEBUG] framework_dirs: {:?}", framework_dirs);
+        eprintln!("[PGR_DEBUG] lib_dirs: {lib_dirs:?}");
+        eprintln!("[PGR_DEBUG] framework_dirs: {framework_dirs:?}");
     }
     let mut dylibs = Vec::new();
     let mut i = 0;
@@ -2974,7 +2971,7 @@ fn resolve_linker_options(
             }
             let name = &options[i];
             if debug {
-                eprintln!("[PGR_DEBUG] Trying -framework {}", name);
+                eprintln!("[PGR_DEBUG] Trying -framework {name}");
             }
             let mut probes = Vec::new();
             if let Some((path, bytes)) = resolve_framework(name, framework_dirs, &mut probes)? {
@@ -2998,10 +2995,9 @@ fn resolve_linker_options(
                 };
                 dylibs.push(dylib);
             }
-        } else if opt.starts_with("-l") {
-            let name = &opt[2..];
+        } else if let Some(name) = opt.strip_prefix("-l") {
             if debug {
-                eprintln!("[PGR_DEBUG] Trying -l {}", name);
+                eprintln!("[PGR_DEBUG] Trying -l {name}");
             }
             let mut probes = Vec::new();
             if let Some((path, bytes)) = resolve_lib_with(
@@ -5270,6 +5266,6 @@ fn test_libsystem_tbd_via_driver() {
     let result = tbd_to_dylib(path, &bytes, false, &[]);
     match result {
         Ok(dylib) => println!("Parsed successfully: {:?}", dylib.install_name),
-        Err(e) => eprintln!("Error: {:?}", e),
+        Err(e) => eprintln!("Error: {e:?}"),
     }
 }
