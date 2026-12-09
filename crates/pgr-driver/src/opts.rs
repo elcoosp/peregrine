@@ -15,7 +15,8 @@
 use pgr_core::fixups::FixupPointerFormat;
 use pgr_core::layout::{LinkConfig, UuidSource};
 use pgr_format::consts::{
-    PLATFORM_IOS, PLATFORM_MACOS, PLATFORM_TVOS, PLATFORM_VISIONOS, PLATFORM_WATCHOS,
+    PLATFORM_IOS, PLATFORM_IOSSIMULATOR, PLATFORM_MACOS, PLATFORM_TVOS, PLATFORM_VISIONOS,
+    PLATFORM_WATCHOS,
 };
 use std::path::Path;
 
@@ -56,7 +57,8 @@ pub enum OrderSpec {
 pub(crate) fn platform_const(name: &str) -> Option<u32> {
     match name {
         "macos" => Some(PLATFORM_MACOS),
-        "ios" | "ios-simulator" => Some(PLATFORM_IOS),
+        "ios" => Some(PLATFORM_IOS),
+        "ios-simulator" => Some(PLATFORM_IOSSIMULATOR),
         "tvos" => Some(PLATFORM_TVOS),
         "watchos" => Some(PLATFORM_WATCHOS),
         "visionos" => Some(PLATFORM_VISIONOS),
@@ -5224,6 +5226,7 @@ pub fn platform_display(platform: u32) -> String {
     match platform {
         PLATFORM_MACOS => "macos".into(),
         PLATFORM_IOS => "ios".into(),
+        PLATFORM_IOSSIMULATOR => "ios-simulator".into(),
         PLATFORM_TVOS => "tvos".into(),
         PLATFORM_WATCHOS => "watchos".into(),
         PLATFORM_VISIONOS => "visionos".into(),

@@ -6,8 +6,9 @@
 use crate::structural::ParsedImage;
 use crate::{Code, Issue, Report};
 use pgr_format::consts::{
-    CPU_TYPE_X86_64, LC_DATA_IN_CODE, LC_FUNCTION_STARTS, PLATFORM_IOS, PLATFORM_MACOS,
-    PLATFORM_TVOS, PLATFORM_VISIONOS, PLATFORM_WATCHOS, chained_fixups_floor, page_size,
+    CPU_TYPE_X86_64, LC_DATA_IN_CODE, LC_FUNCTION_STARTS, PLATFORM_IOS, PLATFORM_IOSSIMULATOR,
+    PLATFORM_MACOS, PLATFORM_TVOS, PLATFORM_VISIONOS, PLATFORM_WATCHOS, chained_fixups_floor,
+    page_size,
 };
 use pgr_format::load_command::LoadCommandKind;
 
@@ -96,6 +97,7 @@ pub(crate) fn check_entry_and_version(img: &ParsedImage<'_>, report: &mut Report
         // the SDK ships the deployment target's interfaces.
         let known = bv.platform == PLATFORM_MACOS
             || bv.platform == PLATFORM_IOS
+            || bv.platform == PLATFORM_IOSSIMULATOR
             || bv.platform == PLATFORM_TVOS
             || bv.platform == PLATFORM_WATCHOS
             || bv.platform == PLATFORM_VISIONOS;
@@ -104,10 +106,11 @@ pub(crate) fn check_entry_and_version(img: &ParsedImage<'_>, report: &mut Report
                 Code::LinkeditPayload,
                 format!(
                     "build platform {} is not a known Mach-O platform \
-                     (linked platforms: macos {}, ios {}, tvos {}, watchos {}, visionos {})",
+                     (linked platforms: macos {}, ios {}, ios-simulator {}, tvos {}, watchos {}, visionos {})",
                     bv.platform,
                     PLATFORM_MACOS,
                     PLATFORM_IOS,
+                    PLATFORM_IOSSIMULATOR,
                     PLATFORM_TVOS,
                     PLATFORM_WATCHOS,
                     PLATFORM_VISIONOS

@@ -774,6 +774,8 @@ pub const PLATFORM_IOS: u32 = 2;
 pub const PLATFORM_TVOS: u32 = 3;
 /// `LC_BUILD_VERSION` platform: watchOS.
 pub const PLATFORM_WATCHOS: u32 = 4;
+/// `LC_BUILD_VERSION` platform: iOS Simulator.
+pub const PLATFORM_IOSSIMULATOR: u32 = 7;
 /// `LC_BUILD_VERSION` platform: visionOS (M10 rung 2). The vendored
 /// Apple headers inside the `object` crate still carry the pre-rename
 /// name (`PLATFORM_XROS`); the constants crosscheck pins the equality.
