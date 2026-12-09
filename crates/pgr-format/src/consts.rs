@@ -218,6 +218,9 @@ pub const VM_PROT_READ: u32 = 0x1;
 pub const VM_PROT_WRITE: u32 = 0x2;
 /// Execute protection bit.
 pub const VM_PROT_EXECUTE: u32 = 0x4;
+/// Segment flag: the segment is read-only after dyld fixups (ld64 sets
+/// it on `__DATA_CONST`; dyld refuses the image without it).
+pub const SG_READ_ONLY: u32 = 0x10;
 
 /// `__PAGEZERO` segment name.
 pub const SEG_PAGEZERO: &[u8] = b"__PAGEZERO";

@@ -8707,7 +8707,17 @@ fn build_header(
         w32(&mut buf, lc + 56, seg.maxprot);
         w32(&mut buf, lc + 60, seg.initprot);
         w32(&mut buf, lc + 64, seg_sects.len() as u32);
-        w32(&mut buf, lc + 68, 0);
+        // ld64 marks `__DATA_CONST` read-only (SG_READ_ONLY); dyld
+        // refuses the image without the flag.
+        w32(
+            &mut buf,
+            lc + 68,
+            if seg.name == "__DATA_CONST" {
+                pgr_format::consts::SG_READ_ONLY
+            } else {
+                0
+            },
+        );
         lc += 72;
         for s in seg_sects {
             let mut sect = [0u8; 80];
