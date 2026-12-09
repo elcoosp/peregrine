@@ -1766,25 +1766,46 @@ impl Resolution {
                 continue;
             }
             if sym_name == "___isPlatformVersionAtLeast" {
-                // libSystem exports the availability helper but no
-                // `.tbd` stub lists it; ld64 binds it against
-                // libSystem's two-level ordinal directly. A flat bind
-                // aborts in dyld (the symbol is not findable flat).
+                // ld64 defines this helper in every image that
+                // references it (a synthesized `__text` body backed by
+                // a weak bind to libSystem's
+                // `__availability_version_check`); no `.tbd` stub
+                // exports the name itself, so binding it anywhere
+                // aborts in dyld. The layout pass synthesizes the body
+                // and reads the winning address from its placement, so
+                // the resolution records a section-less definition
+                // (the `WeakDef` rank keeps it out of `__common`
+                // allocation, `weak: false` keeps it off the
+                // weak-defines surface) and pre-seeds the helper's
+                // libSystem ordinal for the synthesized GOT slot.
+                if !self.defs.contains_key(key) {
+                    self.defs.insert(
+                        *key,
+                        Def {
+                            file: FileId(u32::MAX),
+                            sym: 0,
+                            rank: Rank::WeakDef,
+                            weak: false,
+                            value: 0,
+                            section: None,
+                            common_align: 2,
+                            common_size: 0,
+                        },
+                    );
+                }
                 let mut visible = 0u16;
-                let mut ordinal = None;
                 for d in &self.dylibs {
                     if !d.hidden {
                         visible += 1;
                     }
                     if d.install_name.contains("libSystem") {
-                        ordinal = Some(visible);
+                        if let Some(avail) = interner.lookup(b"__availability_version_check") {
+                            self.dylib_exports.entry(avail.0).or_insert(visible);
+                        }
                         break;
                     }
                 }
-                if let Some(ordinal) = ordinal {
-                    self.dylib_exports.insert(*key, ordinal);
-                    continue;
-                }
+                continue;
             }
             if (sym_name == "_OBJC_CLASS_$__TtCs12_SwiftObject"
                 || sym_name == "_OBJC_METACLASS_$__TtCs12_SwiftObject")

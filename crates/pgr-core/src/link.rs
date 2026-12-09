@@ -859,6 +859,20 @@ fn pull_and_intern(
     if intern_header_symbol {
         names.push(b"__mh_execute_header".to_vec());
     }
+    // The availability helper joins the batch beside the header symbol
+    // when any input references `___isPlatformVersionAtLeast`: the
+    // layout synthesizes that helper's body in `__text` and calls
+    // libSystem's `__availability_version_check` through a GOT slot,
+    // and the synthesizer never re-interns (the batch is the single
+    // source of `StringId`s; a name the dylib-export batch already
+    // carried dedups onto the same id).
+    if intern_header_symbol
+        && names
+            .iter()
+            .any(|n| n.as_slice() == b"___isPlatformVersionAtLeast".as_slice())
+    {
+        names.push(b"__availability_version_check".to_vec());
+    }
     // M6/D-R3: `_objc_msgSend` joins the interner batch when any input
     // object carries a `_objc_msgSend$<selector>` callsite, so Pass 3's
     // stub synthesizer can name the runtime dispatcher the paired

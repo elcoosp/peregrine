@@ -1550,6 +1550,15 @@ pub enum SynthKind {
     /// `__LD,__compact_unwind` table the rows come from never reaches
     /// the buckets — the `__LD` segment rides the debug-ish skip).
     UnwindInfo,
+    /// The synthesized `___isPlatformVersionAtLeast` body (one
+    /// `__TEXT,__text` piece, see `availability_template`): packs the
+    /// requested `{platform, major, minor, patch}` into the pair
+    /// `__availability_version_check` reads, calls it through its GOT
+    /// slot, and falls back to comparing the request against the
+    /// embedded deployment target when the slot binds null (the ld64
+    /// helper shape). The piece's address is the resolution's
+    /// synthetic definition address for the name.
+    AvailabilityFunc,
 }
 
 /// An output section with its placed pieces.
@@ -1839,6 +1848,12 @@ struct SynthNeeds {
     /// dispatcher the paired `__got` slot binds). Interned once on the
     /// first msgSend callsite; `None` carries the no-objc-stub corpus.
     objc_msgsend_id: Option<StringId>,
+    /// A live relocation named `___isPlatformVersionAtLeast`: the
+    /// linker-defined availability helper rides one synthesized
+    /// `__TEXT,__text` piece (see [`SynthKind::AvailabilityFunc`]),
+    /// and its paired `__got` slot (for
+    /// `__availability_version_check`) already rides `got`.
+    platform_version_func: bool,
 }
 
 impl SynthNeeds {
@@ -1933,6 +1948,18 @@ fn scan_needs(
                         name,
                         res.def(id).is_some()
                     );
+                }
+                // The availability helper: ld64 synthesizes its body
+                // in-image and backs it with a GOT slot for
+                // `__availability_version_check` (see
+                // `SynthKind::AvailabilityFunc`). The arm64 lane only —
+                // the x86_64 shape has no arm64 words to lend it.
+                if name == "___isPlatformVersionAtLeast"
+                    && cfg.cpu == crate::cpu::CpuFamily::Arm64
+                    && let Some(avail) = interner.lookup(b"__availability_version_check")
+                {
+                    needs.push_got(avail);
+                    needs.platform_version_func = true;
                 }
                 if res.def(id).is_some() {
                     // Locally defined: GOT-kind relocs still demand a slot
@@ -3922,7 +3949,16 @@ pub fn layout(
             emit_dice,
             unwind_size,
         )?;
-        resolve_all(objects, &mut state, res, interner, cfg, fold, live, &init_specs)?;
+        resolve_all(
+            objects,
+            &mut state,
+            res,
+            interner,
+            cfg,
+            fold,
+            live,
+            &init_specs,
+        )?;
         // M6 veneer scan: every out-of-range branch site plans one veneer
         // (M47: the -no_branch_islands suppression refuses the site
         // instead).
@@ -5501,6 +5537,76 @@ fn objc_stub_template() -> Vec<u8> {
     b
 }
 
+/// The `adrp` word offset inside [`availability_template`] (the GOT
+/// slot page load); Pass B patches it against the slot address.
+const AVAIL_ADRP_OFFSET: u32 = 28;
+/// The `ldr x16` word offset inside [`availability_template`]; Pass B
+/// patches its scaled imm12 against the slot address.
+const AVAIL_LDR_OFFSET: u32 = 32;
+
+/// The synthesized `___isPlatformVersionAtLeast(platform, major,
+/// minor, patch)` body (116 bytes, arm64), the ld64 helper shape:
+/// pack `{platform, major<<16 | minor<<8 | patch}` on the stack and
+/// call `__availability_version_check(1, sp)` through its GOT slot;
+/// a null slot (the weak bind missed on a pre-check OS) falls back to
+/// comparing the request against the embedded deployment target
+/// packed in `minos` — true exactly when the request does not exceed
+/// it, which the running OS (≥ the deployment target) must satisfy.
+/// Every word except the two GOT words at [`AVAIL_ADRP_OFFSET`] /
+/// [`AVAIL_LDR_OFFSET`] is position-independent (intra-piece branches
+/// carry their final immediates); Pass B patches the GOT pair.
+fn availability_template(minos: u32) -> Vec<u8> {
+    // AArch64 condition codes (the `b.lt`/`b.gt` arms).
+    const COND_LT: u32 = 0xB;
+    const COND_GT: u32 = 0xC;
+    // Word-indexed branch encoders (the piece is the branch universe).
+    let b = |from: u32, to: u32| 0x1400_0000u32 | (to.wrapping_sub(from) & 0x03FF_FFFF);
+    let bcond = |from: u32, to: u32, cond: u32| {
+        0x5400_0000u32 | (((to.wrapping_sub(from) & 0x7_FFFF) << 5) | cond)
+    };
+    let movz_w8 = |imm: u32| 0x5280_0000u32 | ((imm & 0xFFFF) << 5) | 8;
+    let cmp_w = |rn: u32| 0x6B00_001Fu32 | (8 << 16) | (rn << 5);
+    // Word layout (byte offsets in parentheses): the branch targets
+    // true=96, false=104, done=108 — the encoders above take word
+    // indexes (24, 26, 27).
+    let words: [u32; 29] = [
+        0xD100_43FF,                  // 0  sub sp, sp, #16
+        0x5310_3C28,                  // 4  lsl w8, w1, #16
+        0x3318_1C48,                  // 8  bfi w8, w2, #8, #8
+        0x3300_1C68,                  // 12 bfxil w8, w3, #0, #8
+        0x2900_23E0,                  // 16 stp w0, w8, [sp]
+        0x9100_03E1,                  // 20 mov x1, sp
+        0x5280_0020,                  // 24 mov w0, #1
+        0x9000_0010,                  // 28 adrp x16, <got@page> (Pass B)
+        0xF940_0210,                  // 32 ldr x16, [x16, #<got@pageoff>] (Pass B)
+        0xB400_0070,                  // 36 cbz x16, fallback (word 12)
+        0xD63F_0200,                  // 40 blr x16
+        b(11, 27),                    // 44 b done
+        movz_w8(minos >> 16),         // 48 fallback: mov w8, #major
+        cmp_w(1),                     // 52 cmp w1, w8
+        bcond(14, 24, COND_LT),       // 56 b.lt true
+        bcond(15, 26, COND_GT),       // 60 b.gt false
+        movz_w8((minos >> 8) & 0xFF), // 64 mov w8, #minor
+        cmp_w(2),                     // 68 cmp w2, w8
+        bcond(18, 24, COND_LT),       // 72 b.lt true
+        bcond(19, 26, COND_GT),       // 76 b.gt false
+        movz_w8(minos & 0xFF),        // 80 mov w8, #patch
+        cmp_w(3),                     // 84 cmp w3, w8
+        0x1A9F_C7E0,                  // 88 cset w0, le
+        b(23, 27),                    // 92 b done
+        0x5280_0020,                  // 96 true: mov w0, #1
+        b(25, 27),                    // 100 b done
+        0x5280_0000,                  // 104 false: mov w0, #0
+        0x9100_43FF,                  // 108 done: add sp, sp, #16
+        0xD65F_03C0,                  // 112 ret
+    ];
+    let mut bytes = Vec::with_capacity(words.len() * 4);
+    for w in words {
+        bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    bytes
+}
+
 /// M119: builds the one `LC_DYSYMTAB` module-table entry a `-single_module`
 /// dylib carries — a 56-byte `dylib_module_64` whose `ilocalsym`/
 /// `nlocalsym`/`iextdefsym`/`nextdefsym` subranges mirror the
@@ -5699,6 +5805,42 @@ fn place(
                 }),
             });
         }
+    }
+
+    // ---- availability helper body -------------------------------------------
+    // One synthesized `__TEXT,__text` piece when a live relocation
+    // named the helper (the scan recorded the need, and the paired
+    // GOT slot for the runtime check rides with the other slots);
+    // its placement address is the synthetic definition's address,
+    // recorded in the flat walk below. Pass B patches the GOT pair.
+    if needs.platform_version_func {
+        let Some(bi) = buckets
+            .iter()
+            .position(|(seg, name, _, _)| seg == "__TEXT" && name == "__text")
+        else {
+            return Err(LinkError::Internal {
+                message: "the availability helper needs a __TEXT,__text bucket \
+                          (a referencing input always carries one)"
+                    .into(),
+            });
+        };
+        let bytes = availability_template(cfg.minos);
+        pieces_of_bucket[bi].push(Piece {
+            file: FileId(u32::MAX),
+            in_sect: usize::MAX,
+            in_range: 0..0,
+            offset: 0,
+            size: bytes.len() as u64,
+            align_log2: 2,
+            zerofill: false,
+            common_name: None,
+            patches: Vec::new(),
+            fixup_slots: Vec::new(),
+            synth: Some(SynthPiece {
+                kind: SynthKind::AvailabilityFunc,
+                bytes,
+            }),
+        });
     }
 
     // ---- M16: the initializer-offsets section ------------------------------
@@ -6085,6 +6227,15 @@ fn place(
                     SynthKind::Veneer { site, .. } => {
                         veneer_addr_of.insert(site, addr);
                     }
+                    // The availability helper's placement is its
+                    // synthetic definition's address (the resolution
+                    // recorded the section-less definition; this walk
+                    // is where the address lands).
+                    SynthKind::AvailabilityFunc => {
+                        if let Some(id) = interner.lookup(b"___isPlatformVersionAtLeast") {
+                            def_addr.insert(id.0, addr);
+                        }
+                    }
                     // The `__init_offsets` and `__unwind_info` bytes
                     // fill in `Pass 3` (the placements they read are
                     // final here).
@@ -6273,6 +6424,20 @@ fn resolve_all(
             }
         }
     }
+    // The synthesized availability helper's GOT slot binds weakly —
+    // ld64's weak external `__availability_version_check` — so a
+    // pre-check OS misses to the helper's embedded-target fallback
+    // instead of aborting the load. Scoped to images carrying the
+    // helper piece (a direct strong reference keeps its strength).
+    if state.flat.iter().any(|fp| {
+        matches!(
+            fp.piece.synth.as_ref().map(|s| s.kind),
+            Some(SynthKind::AvailabilityFunc)
+        )
+    }) && let Some(avail) = interner.lookup(b"__availability_version_check")
+    {
+        weak_ref.insert(avail.0, true);
+    }
 
     // ---- D8: materialize the per-file resolved[] tables (M4, perf doc
     // §3 D8). The relocation scan below reads these flat arrays instead of
@@ -6291,7 +6456,10 @@ fn resolve_all(
     // that this pass computes).
     for fp_idx in 0..state.flat.len() {
         let synth_kind = state.flat[fp_idx].piece.synth.as_ref().map(|s| s.kind);
-        if matches!(synth_kind, Some(SynthKind::StubSlot { .. })) {
+        if matches!(
+            synth_kind,
+            Some(SynthKind::StubSlot { .. } | SynthKind::AvailabilityFunc)
+        ) {
             continue;
         }
         let (file, in_sect_idx, addr, zerofill) = {
@@ -6336,7 +6504,13 @@ fn resolve_all(
             // M6/D-R3: objc stubs resolve in Pass C (the methname + got
             // addresses Pass A computes first); methname pieces carry
             // their own bytes (the selector string) and no patches/slots.
-            Some(SynthKind::ObjcStubSlot { .. } | SynthKind::ObjcMethname { .. }) => {}
+            // The availability helper resolves in Pass B beside the
+            // stubs (its GOT pair patches there).
+            Some(
+                SynthKind::ObjcStubSlot { .. }
+                | SynthKind::ObjcMethname { .. }
+                | SynthKind::AvailabilityFunc,
+            ) => {}
             Some(SynthKind::Veneer { target, .. }) => {
                 // M6: `adrp x16, target@page` + `add x16, x16,
                 // target@pageoff` — the `br x16` needs no patch. The target
@@ -6355,6 +6529,7 @@ fn resolve_all(
                     resolved: &resolved,
                     atom_addr: &state.atom_addr,
                     veneer_of: &state.veneer_addr_of,
+                    def_addr: &def_addr,
                 };
                 let target_addr = if let Some(t) = lookup_opt(obj, target, 0, &space)? {
                     t
@@ -6428,6 +6603,7 @@ fn resolve_all(
                     resolved: &resolved,
                     atom_addr: &state.atom_addr,
                     veneer_of: &state.veneer_addr_of,
+                    def_addr: &def_addr,
                 };
                 let image_base = crate::image_base::ImageBase::constant_delta(cfg);
                 let mut bases = Vec::with_capacity(init_specs.len());
@@ -6534,6 +6710,7 @@ fn resolve_all(
                     resolved: &resolved,
                     atom_addr: &state.atom_addr,
                     veneer_of: &state.veneer_addr_of,
+                    def_addr: &def_addr,
                 };
                 for r in &in_sect.relocs {
                     let off = u64::from(r.offset);
@@ -6612,6 +6789,48 @@ fn resolve_all(
             },
             PatchOp::PageOff12 {
                 in_offset: 4,
+                imm12,
+            },
+        ];
+    }
+
+    // Pass B2: the availability helper piece (adrp/ldr x16 through the
+    // `__availability_version_check` GOT slot at the template's fixed
+    // word offsets; the adrp delta reads the instruction's own page).
+    for fp_idx in 0..state.flat.len() {
+        let is_avail = matches!(
+            state.flat[fp_idx].piece.synth.as_ref().map(|s| s.kind),
+            Some(SynthKind::AvailabilityFunc)
+        );
+        if !is_avail {
+            continue;
+        }
+        let avail_id = interner
+            .lookup(b"__availability_version_check")
+            .ok_or_else(|| LinkError::Internal {
+                message: "the availability helper exists without an interned \
+                          __availability_version_check name"
+                    .into(),
+            })?;
+        let slot_vaddr = state
+            .got_slot_addr
+            .get(&avail_id.0)
+            .copied()
+            .ok_or_else(|| LinkError::Internal {
+                message: "the availability helper has no \
+                              __availability_version_check GOT slot (scan/synthesis mismatch)"
+                    .into(),
+            })?;
+        let adrp_vaddr = state.flat[fp_idx].addr + u64::from(AVAIL_ADRP_OFFSET);
+        let page_delta = ((slot_vaddr as i64) >> 12) - ((adrp_vaddr as i64) >> 12);
+        let imm12 = ((slot_vaddr & 0xFFF) >> 3) as u32; // ldr x16: /8 scale
+        state.flat[fp_idx].piece.patches = vec![
+            PatchOp::Adrp {
+                in_offset: AVAIL_ADRP_OFFSET,
+                page_delta,
+            },
+            PatchOp::PageOff12 {
+                in_offset: AVAIL_LDR_OFFSET,
                 imm12,
             },
         ];
@@ -6727,6 +6946,10 @@ struct AddrSpace<'a> {
     /// M6: branch site `(file, in_sect, reloc offset)` → veneer vaddr.
     /// Non-empty only while the veneer fixed point runs.
     veneer_of: &'a std::collections::HashMap<(u32, usize, u32), u64>,
+    /// Interned name id → output vaddr for definitions the per-file
+    /// tables cannot carry (section-less synthetic definitions: the
+    /// availability helper, `___dso_handle`).
+    def_addr: &'a std::collections::BTreeMap<u32, u64>,
 }
 
 /// The bind library ordinal for an external reference (M2): the two-level
@@ -7080,9 +7303,11 @@ fn resolve_reloc(
                     })?
                 }
             };
-            let value = (target as i64).checked_sub(slot_v as i64).ok_or(LinkError::Layout {
-                message: "relative pointer displacement overflow".into(),
-            })?;
+            let value = (target as i64)
+                .checked_sub(slot_v as i64)
+                .ok_or(LinkError::Layout {
+                    message: "relative pointer displacement overflow".into(),
+                })?;
             if value < i64::from(i32::MIN) || value > i64::from(i32::MAX) {
                 return Err(LinkError::Layout {
                     message: format!(
@@ -7274,18 +7499,28 @@ fn lookup_opt(
 ) -> Result<Option<u64>, LinkError> {
     match target {
         RelocTarget::Extern(id) => match space.res.def(id) {
-            Some(d) => space
-                .resolved
-                .get(d.file.0 as usize)
-                .and_then(|t| t.syms.get(d.sym))
-                .copied()
-                .map(Some)
-                .ok_or_else(|| LinkError::Internal {
-                    message: format!(
-                        "definition of \"{}\" missing from the resolved[] table",
-                        space.interner.name(id)
-                    ),
-                }),
+            Some(d) => {
+                let resolved = space
+                    .resolved
+                    .get(d.file.0 as usize)
+                    .and_then(|t| t.syms.get(d.sym))
+                    .copied();
+                match resolved {
+                    Some(v) => Ok(Some(v)),
+                    // A synthetic section-less definition (the
+                    // availability helper, `___dso_handle`) has no
+                    // per-file table row — its placement address
+                    // rides `def_addr` instead.
+                    None => space.def_addr.get(&id.0).copied().map(Some).ok_or_else(|| {
+                        LinkError::Internal {
+                            message: format!(
+                                "definition of \"{}\" missing from the resolved[] table",
+                                space.interner.name(id)
+                            ),
+                        }
+                    }),
+                }
+            }
             None => Ok(None),
         },
         RelocTarget::Section(idx) => {
@@ -9129,7 +9364,7 @@ fn piece_align_residue(
 
 #[cfg(test)]
 mod tests {
-    use super::{canonical_rank, uleb};
+    use super::{availability_template, canonical_rank, uleb};
 
     #[test]
     fn canonical_order_is_fixed() {
@@ -9147,5 +9382,40 @@ mod tests {
         assert_eq!(uleb(127), vec![0x7f]);
         assert_eq!(uleb(128), vec![0x80, 0x01]);
         assert_eq!(uleb(0x1234), vec![0xb4, 0x24]);
+    }
+
+    #[test]
+    fn availability_template_matches_the_assembled_helper() {
+        // Golden words are the clang-assembled helper (minos 26.4.0):
+        // packing, the GOT pair placeholders at 28/32, the intra-piece
+        // branches, and the embedded-target fallback immediates.
+        let words = |bytes: &[u8]| -> Vec<u32> {
+            bytes
+                .chunks_exact(4)
+                .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect()
+        };
+        let got = words(&availability_template(0x001A_0400));
+        assert_eq!(got.len(), 29);
+        assert_eq!(got[0], 0xD100_43FF); // sub sp, sp, #16
+        assert_eq!(got[1], 0x5310_3C28); // lsl w8, w1, #16
+        assert_eq!(got[2], 0x3318_1C48); // bfi w8, w2, #8, #8
+        assert_eq!(got[3], 0x3300_1C68); // bfxil w8, w3, #0, #8
+        assert_eq!(got[4], 0x2900_23E0); // stp w0, w8, [sp]
+        assert_eq!(got[7], 0x9000_0010); // adrp x16 (Pass B patches)
+        assert_eq!(got[8], 0xF940_0210); // ldr x16 (Pass B patches)
+        assert_eq!(got[9], 0xB400_0070); // cbz x16, fallback
+        assert_eq!(got[10], 0xD63F_0200); // blr x16
+        assert_eq!(got[12], 0x5280_0348); // mov w8, #26 (major)
+        assert_eq!(got[16], 0x5280_0088); // mov w8, #4 (minor)
+        assert_eq!(got[20], 0x5280_0008); // mov w8, #0 (patch)
+        assert_eq!(got[22], 0x1A9F_C7E0); // cset w0, le
+        assert_eq!(got[28], 0xD65F_03C0); // ret
+        // A different embedding target moves only the three movz
+        // immediates (major 12, minor 0, patch 0 for 12.0.0).
+        let old = words(&availability_template(0x000C_0000));
+        assert_eq!(old[12], 0x5280_0188);
+        assert_eq!(old[16], 0x5280_0008);
+        assert_eq!(old[4], got[4]);
     }
 }
