@@ -18,7 +18,6 @@ use pgr_format::consts::{
     PLATFORM_IOS, PLATFORM_IOSSIMULATOR, PLATFORM_MACOS, PLATFORM_TVOS, PLATFORM_VISIONOS,
     PLATFORM_WATCHOS,
 };
-use std::path::Path;
 
 /// One order-bearing flag instance, in command-line order (M90): ld64's
 /// order files append into ONE global rank table as the flags parse —
@@ -1743,24 +1742,6 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Options, OptsError> {
             opts.inputs.push(arg.to_string());
         }
         i += 1;
-    }
-
-    // M5: expand -filelist entries into opts.inputs so finish() sees them
-    // (filelist expansion otherwise happens later in prepare_link).
-    for (path, dir) in &opts.filelists {
-        if let Ok(text) = std::fs::read_to_string(path) {
-            for line in text.lines() {
-                let line = line.trim();
-                if line.is_empty() || line.starts_with('#') {
-                    continue;
-                }
-                let resolved = match dir {
-                    Some(d) => Path::new(d).join(line).display().to_string(),
-                    None => line.to_string(),
-                };
-                opts.inputs.push(resolved);
-            }
-        }
     }
 
     finish(&mut opts)
@@ -3535,7 +3516,7 @@ fn finish(opts: &mut Options) -> Result<Options, OptsError> {
             message: "no output path (use -o <path>)".into(),
         });
     }
-    if opts.inputs.is_empty() {
+    if opts.inputs.is_empty() && opts.filelists.is_empty() {
         return Err(OptsError::Missing {
             message: "no input object files".into(),
         });
