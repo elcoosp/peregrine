@@ -195,13 +195,14 @@ pub fn defines_objc_metadata(name: &[u8]) -> bool {
 /// M6/D-R3: the `_objc_msgSend$<selector>` callsite family. Modern clang
 /// emits one undefined `_objc_msgSend$<selector>` symbol per
 /// `objc_msgSend` callsite; ld64 resolves each by synthesizing a stub in
-/// `__TEXT,__objc_stubs` that loads the selector string (from
-/// `__objc_methname`) into `x1`, the IMP (from a `__got` slot bound to
-/// `_objc_msgSend`) into `x16`, and branches. This classifier splits the
-/// selector suffix off the prefix — the string the synthesizer dedups
-/// into `__objc_methname` (NUL-terminated, content-addressed like
-/// `S_CSTRING_LITERALS`). Returns [`None`] for every other name (the
-/// metadata families above, plain dylib calls, defined symbols).
+/// `__TEXT,__objc_stubs` that loads the selector (through the
+/// callsite's `__objc_selrefs` slot) into `x1`, the IMP (from a `__got`
+/// slot bound to `_objc_msgSend`) into `x16`, and branches. This
+/// classifier splits the selector suffix off the prefix — the string
+/// the synthesizer dedups into `__objc_methname` (NUL-terminated,
+/// content-addressed like `S_CSTRING_LITERALS`). Returns [`None`] for
+/// every other name (the metadata families above, plain dylib calls,
+/// defined symbols).
 #[must_use]
 pub fn objc_msgsend_selector(name: &[u8]) -> Option<&[u8]> {
     name.strip_prefix(pgr_format::consts::OBJC_MSGSEND_PREFIX)

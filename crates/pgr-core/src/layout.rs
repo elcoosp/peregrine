@@ -1510,24 +1510,36 @@ pub enum SynthKind {
     },
     /// M6/D-R3: one `__TEXT,__objc_stubs` entry — a fixed-stride
     /// (`OBJC_STUB_SIZE_ARM64`-byte) arm64 stub that loads the selector
-    /// string (from `__objc_methname`) into `x1`, the IMP (from a
-    /// `__got` slot bound to `_objc_msgSend`) into `x16`, and branches.
-    /// `callsite` is the `_objc_msgSend$<selector>` name the stub
-    /// resolves; the selector suffix dedups into `__objc_methname`
-    /// (keyed by the same `callsite` id — the suffix is a pure function
-    /// of the callsite name, so dedup-on-callsite is dedup-on-selector).
+    /// (through the callsite's `__objc_selrefs` slot, which the `ObjC`
+    /// runtime rewrites to the canonical SEL at image-init time) into
+    /// `x1`, the IMP (from a `__got` slot bound to `_objc_msgSend`)
+    /// into `x16`, and branches. `callsite` is the
+    /// `_objc_msgSend$<selector>` name the stub resolves.
     ObjcStubSlot {
         /// The `_objc_msgSend$<selector>` callsite name this stub resolves.
         callsite: StringId,
     },
     /// M6/D-R3: one deduped `__TEXT,__objc_methname` selector string —
-    /// a NUL-terminated cstring the paired objc stub loads into `x1`.
-    /// `callsite` is the `_objc_msgSend$<selector>` name whose suffix
-    /// is the selector string (the piece's `synth.bytes` carry the
-    /// NUL-terminated suffix; the stub's `adrp x1`/`add x1` reaches
-    /// this piece's address, looked up by `callsite`).
+    /// a NUL-terminated cstring the callsite's `__objc_selrefs` slot
+    /// points at (the slot's rebase target; the stub reaches the
+    /// selector through the slot, never directly). `callsite` is the
+    /// `_objc_msgSend$<selector>` name whose suffix is the selector
+    /// string (the piece's `synth.bytes` carry the NUL-terminated
+    /// suffix).
     ObjcMethname {
         /// The callsite name whose selector suffix this methname carries.
+        callsite: StringId,
+    },
+    /// One synthesized `__DATA,__objc_selrefs` slot for an
+    /// `_objc_msgSend$<selector>` callsite: an 8-byte rebase to the
+    /// callsite's `__objc_methname` string. The `ObjC` runtime registers
+    /// every selref slot at image-init time and rewrites it to the
+    /// canonical SEL — the stub's `ldr x1` reads the slot, so the
+    /// dispatched selector is canonical. Without the slot the stub
+    /// would pass the raw methname address, which the runtime rejects
+    /// as an unregistered selector.
+    SelrefSlot {
+        /// The `_objc_msgSend$<selector>` callsite name this slot serves.
         callsite: StringId,
     },
     /// M6 branch veneer: `adrp x16/add x16/br x16` reaching `target`
@@ -2564,7 +2576,9 @@ struct SynthBuckets {
     /// M6/D-R3: the `__objc_stubs` + `__objc_methname` buckets exist when
     /// the corpus carries any `_objc_msgSend$<selector>` callsite (the
     /// synthesizer plans one stub per distinct selector and dedups the
-    /// selector strings into `__objc_methname`).
+    /// selector strings into `__objc_methname`; the `__objc_selrefs`
+    /// bucket rides along for the synthesized selector slots unless an
+    /// input section already carries it).
     objc_stubs: bool,
 }
 
@@ -2612,6 +2626,22 @@ fn prepare_buckets(
             S_CSTRING_LITERALS,
             false,
         ));
+        // The synthesized selector-reference slots ride the
+        // `__DATA,__objc_selrefs` bucket (`S_LITERAL_POINTERS`); input
+        // objects may already carry that bucket (explicit selrefs pass
+        // through), so it is created only when missing — the
+        // synthesized slots append after the input pieces.
+        if !buckets
+            .iter()
+            .any(|(seg, name, _, _)| seg == "__DATA" && name == "__objc_selrefs")
+        {
+            buckets.push((
+                "__DATA".into(),
+                "__objc_selrefs".into(),
+                S_LITERAL_POINTERS,
+                false,
+            ));
+        }
     }
     if synth.chains {
         buckets.push(("__TEXT".into(), "__chain_starts".into(), S_REGULAR, false));
@@ -2698,9 +2728,13 @@ struct PlacedState {
     /// through this table (mirrors `stub_addr`'s dylib-call redirect).
     objc_stub_addr: std::collections::BTreeMap<u32, u64>,
     /// M6/D-R3: interned callsite name id → `__objc_methname` vaddr.
-    /// The stub's `adrp x1`/`add x1` patches against this address
-    /// (the selector string the stub loads into `x1`).
+    /// The callsite's selref slot rebases to this address (the selector
+    /// string the runtime registers at image-init time).
     objc_methname_addr: std::collections::BTreeMap<u32, u64>,
+    /// Interned callsite name id → synthesized `__objc_selrefs` slot
+    /// vaddr. The stub's `adrp x1`/`ldr x1` patches against this
+    /// address (the slot the stub reads the canonical SEL from).
+    objc_selref_addr: std::collections::BTreeMap<u32, u64>,
     /// M6: branch site `(file, in_sect, reloc offset)` → veneer vaddr.
     /// The relocation scan redirects out-of-range branches through this
     /// table instead of erroring.
@@ -5610,19 +5644,20 @@ fn stub_template() -> Vec<u8> {
 /// M6/D-R3: the arm64 `__objc_stubs` prologue before patching — five
 /// words (20 bytes, `OBJC_STUB_SIZE_ARM64`), the ld64/Mach-O ABI the
 /// verifier crosschecks against a golden:
-/// `adrp x1, <methname@page>`     — load the selector string's page
-/// `add x1, x1, <methname@pageoff>`— the selector string address (x1 is
-///   `objc_msgSend`'s selector register)
+/// `adrp x1, <selref@page>`        — load the callsite's selref slot page
+/// `ldr x1, [x1, #<selref@pageoff>]`— the canonical SEL (x1 is
+///   `objc_msgSend`'s selector register; the runtime rewrites the
+///   slot at image-init time)
 /// `adrp x16, <got@page>`          — load the `_objc_msgSend` GOT slot's page
 /// `ldr x16, [x16, #<got@pageoff>]`— the IMP (the `_objc_msgSend` GOT
 ///   slot the chained-fixup bind resolves)
 /// `br x16`                        — tail-call the dispatcher
-/// The immediates are zero placeholders Pass B patches against the
-/// resolved methname and got-slot addresses.
+/// The immediates are zero placeholders the stub pass patches against
+/// the resolved selref-slot and got-slot addresses.
 fn objc_stub_template() -> Vec<u8> {
     let mut b = Vec::with_capacity(pgr_format::consts::OBJC_STUB_SIZE_ARM64 as usize);
-    b.extend_from_slice(&0x9000_0001u32.to_le_bytes()); // adrp x1, <methname@page>
-    b.extend_from_slice(&0x9100_0021u32.to_le_bytes()); // add x1, x1, <methname@pageoff>
+    b.extend_from_slice(&0x9000_0001u32.to_le_bytes()); // adrp x1, <selref@page>
+    b.extend_from_slice(&0xF940_0021u32.to_le_bytes()); // ldr x1, [x1, #<selref@pageoff>]
     b.extend_from_slice(&0x9000_0010u32.to_le_bytes()); // adrp x16, <got@page>
     b.extend_from_slice(&0xF940_0210u32.to_le_bytes()); // ldr x16, [x16, #<got@pageoff>]
     b.extend_from_slice(&0xD61F_0200u32.to_le_bytes()); // br x16
@@ -5838,11 +5873,12 @@ fn place(
     // ---- M6/D-R3: __objc_stubs entries + __objc_methname strings --------
     // One stub per distinct selector (first-use order from scan_needs),
     // each `OBJC_STUB_SIZE_ARM64` bytes of the ld64 arm64 shape
-    // (`adrp x1/add x1` → methname; `adrp x16/ldr x16` → got; `br x16`).
-    // The selector strings dedup into `__objc_methname` (one
+    // (`adrp x1/ldr x1` → selref slot; `adrp x16/ldr x16` → got;
+    // `br x16`). The selector strings dedup into `__objc_methname` (one
     // NUL-terminated cstring per distinct selector — dedup keyed by the
     // callsite id, whose suffix is the selector). The stub bytes are the
-    // zero placeholder Pass B patches against the methname and got addrs.
+    // zero placeholder the stub pass patches against the selref-slot
+    // and got addrs.
     if let Some(bi) = buckets
         .iter()
         .position(|(seg, name, _, _)| seg == "__TEXT" && name == "__objc_stubs")
@@ -5900,6 +5936,32 @@ fn place(
                 synth: Some(SynthPiece {
                     kind: SynthKind::ObjcMethname { callsite: *id },
                     bytes,
+                }),
+            });
+        }
+    }
+    // One synthesized selref slot per callsite, appended after any
+    // input `__objc_selrefs` pieces (first-use callsite order — the
+    // same order the stubs and methnames ride).
+    if let Some(bi) = buckets
+        .iter()
+        .position(|(seg, name, _, _)| seg == "__DATA" && name == "__objc_selrefs")
+    {
+        for id in &needs.objc_stubs {
+            pieces_of_bucket[bi].push(Piece {
+                file: FileId(u32::MAX),
+                in_sect: usize::MAX,
+                in_range: 0..0,
+                offset: 0,
+                size: 8,
+                align_log2: 3,
+                zerofill: false,
+                common_name: None,
+                patches: Vec::new(),
+                fixup_slots: Vec::new(),
+                synth: Some(SynthPiece {
+                    kind: SynthKind::SelrefSlot { callsite: *id },
+                    bytes: vec![0u8; 8],
                 }),
             });
         }
@@ -6336,6 +6398,8 @@ fn place(
         std::collections::BTreeMap::new();
     let mut objc_methname_addr: std::collections::BTreeMap<u32, u64> =
         std::collections::BTreeMap::new();
+    let mut objc_selref_addr: std::collections::BTreeMap<u32, u64> =
+        std::collections::BTreeMap::new();
     let mut veneer_addr_of: std::collections::HashMap<(u32, usize, u32), u64> =
         std::collections::HashMap::new();
     for (si, s) in sections.iter().enumerate() {
@@ -6406,13 +6470,17 @@ fn place(
                     }
                     // M6/D-R3: record the objc-stub and methname piece
                     // addresses so the Branch26 redirect (callsite →
-                    // stub) and the stub's `adrp x1`/`add x1` patch
-                    // (stub → methname) resolve in Pass B.
+                    // stub), the selref slot's rebase (slot → methname)
+                    // and the stub's `adrp x1`/`ldr x1` patch (stub →
+                    // selref slot) resolve in the later passes.
                     SynthKind::ObjcStubSlot { callsite } => {
                         objc_stub_addr.insert(callsite.0, addr);
                     }
                     SynthKind::ObjcMethname { callsite } => {
                         objc_methname_addr.insert(callsite.0, addr);
+                    }
+                    SynthKind::SelrefSlot { callsite } => {
+                        objc_selref_addr.insert(callsite.0, addr);
                     }
                     SynthKind::Veneer { site, .. } => {
                         veneer_addr_of.insert(site, addr);
@@ -6468,6 +6536,7 @@ fn place(
         stub_addr,
         objc_stub_addr,
         objc_methname_addr,
+        objc_selref_addr,
         veneer_addr_of,
         order_matched,
         cstring_matched,
@@ -6691,8 +6760,25 @@ fn resolve_all(
                         .into(),
                 });
             }
-            // M6/D-R3: objc stubs resolve in Pass C (the methname + got
-            // addresses Pass A computes first); methname pieces carry
+            Some(SynthKind::SelrefSlot { callsite }) => {
+                // The synthesized selref slot: a rebase to the callsite's
+                // methname string (the ObjC runtime registers the slot at
+                // image-init time and rewrites it to the canonical SEL).
+                let target_vaddr = state
+                    .objc_methname_addr
+                    .get(&callsite.0)
+                    .copied()
+                    .ok_or_else(|| LinkError::Internal {
+                        message: format!(
+                            "objc selref slot for \"{}\" has no methname string \
+                             (synthesis mismatch)",
+                            interner.name(callsite)
+                        ),
+                    })?;
+                slots.push((0, FixupKind::Rebase { target_vaddr }));
+            }
+            // M6/D-R3: objc stubs resolve in Pass C (the selref-slot +
+            // got addresses Pass A computes first); methname pieces carry
             // their own bytes (the selector string) and no patches/slots.
             // The availability helper resolves in Pass B beside the
             // stubs (its GOT pair patches there).
@@ -7026,10 +7112,11 @@ fn resolve_all(
         ];
     }
 
-    // Pass C: __objc_stubs pieces (adrp/add x1 → methname; adrp/ldr x16 →
-    // got; br x16). The methname bytes carry no patches (the selector
-    // string is content); the got slot's chained-fixup bind landed in
-    // Pass A (the `_objc_msgSend` GotSlot arm).
+    // Pass C: __objc_stubs pieces (adrp/ldr x1 → selref slot;
+    // adrp/ldr x16 → got; br x16). The methname bytes carry no patches
+    // (the selector string is content); the selref slot's rebase and
+    // the got slot's chained-fixup bind landed in Pass A (the
+    // `SelrefSlot` and `_objc_msgSend` `GotSlot` arms).
     for fp_idx in 0..state.flat.len() {
         let Some(SynthPiece {
             kind: SynthKind::ObjcStubSlot { callsite },
@@ -7039,14 +7126,16 @@ fn resolve_all(
             continue;
         };
         let stub_vaddr = state.flat[fp_idx].addr;
-        // The methname address this stub's `adrp x1`/`add x1` reaches.
-        let methname_vaddr = state
-            .objc_methname_addr
+        // The selref slot address this stub's `adrp x1`/`ldr x1`
+        // reaches (the slot the runtime rewrites to the canonical
+        // SEL — the stub never names the methname string directly).
+        let selref_vaddr = state
+            .objc_selref_addr
             .get(&callsite.0)
             .copied()
             .ok_or_else(|| LinkError::Internal {
                 message: format!(
-                    "objc stub for \"{}\" has no methname string (synthesis mismatch)",
+                    "objc stub for \"{}\" has no selref slot (synthesis mismatch)",
                     interner.name(*callsite)
                 ),
             })?;
@@ -7067,20 +7156,20 @@ fn resolve_all(
                     interner.name(*callsite)
                 ),
             })?;
-        let methname_page = ((methname_vaddr as i64) >> 12) - ((stub_vaddr as i64) >> 12);
-        let methname_imm12 = (methname_vaddr & 0xFFF) as u32; // add x1: byte scale
+        let selref_page = ((selref_vaddr as i64) >> 12) - ((stub_vaddr as i64) >> 12);
+        let selref_imm12 = ((selref_vaddr & 0xFFF) >> 3) as u32; // ldr x1: /8 scale
         let got_page = ((got_vaddr as i64) >> 12) - ((stub_vaddr as i64) >> 12);
         let got_imm12 = ((got_vaddr & 0xFFF) >> 3) as u32; // ldr x16: /8 scale
         state.flat[fp_idx].piece.patches = vec![
-            // adrp x1, <methname@page>
+            // adrp x1, <selref@page>
             PatchOp::Adrp {
                 in_offset: 0,
-                page_delta: methname_page,
+                page_delta: selref_page,
             },
-            // add x1, x1, <methname@pageoff> (unsigned imm12, byte scale)
+            // ldr x1, [x1, #<selref@pageoff>] (/8 scale)
             PatchOp::PageOff12 {
                 in_offset: 4,
-                imm12: methname_imm12,
+                imm12: selref_imm12,
             },
             // adrp x16, <got@page>
             PatchOp::Adrp {

@@ -4,12 +4,16 @@
 //! automatically (no flag — like ld64):
 //!
 //! * a `__TEXT,__objc_stubs` section (one `OBJC_STUB_SIZE_ARM64`-byte
-//!   stub per distinct selector) whose stubs load the selector string
-//!   (from `__TEXT,__objc_methname`) into `x1`, the IMP (from a
-//!   `__DATA_CONST,__got` slot bound to `_objc_msgSend`) into `x16`,
-//!   and branch;
+//!   stub per distinct selector) whose stubs load the selector
+//!   (through the callsite's `__objc_selrefs` slot) into `x1`, the IMP
+//!   (from a `__DATA_CONST,__got` slot bound to `_objc_msgSend`) into
+//!   `x16`, and branch;
 //! * a `__TEXT,__objc_methname` section deduping the selector strings
 //!   (NUL-terminated, content-addressed like `__cstring`);
+//! * a `__DATA,__objc_selrefs` section with one synthesized 8-byte slot
+//!   per distinct selector, rebasing to the methname string (the ObjC
+//!   runtime registers each slot at image-init time and rewrites it to
+//!   the canonical SEL the stub's `ldr x1` reads);
 //! * a `__got` slot bound to `_objc_msgSend` (the chained-fixup bind
 //!   dyld resolves against libobjc at load time);
 //! * the call site's `BL` resolves through the stub (the Branch26
@@ -232,6 +236,68 @@ fn the_objc_stubs_image_verifies_strict() {
 }
 
 #[test]
+fn each_selector_plans_a_selref_slot_rebasing_to_its_methname() {
+    // One synthesized `__objc_selrefs` slot per distinct selector (in
+    // first-use callsite order), each rebasing to its methname string;
+    // the stub's `adrp x1`/`ldr x1` pair reaches the slot (the runtime
+    // rewrites the slot to the canonical SEL — the stub never names
+    // the methname string directly).
+    let result = link_corpus(&["alloc", "init"]);
+    let selrefs = result
+        .layout
+        .sections
+        .iter()
+        .find(|s| s.seg_name == "__DATA" && s.name == "__objc_selrefs")
+        .expect("the __objc_selrefs section is planned");
+    assert_eq!(selrefs.size, 16, "one 8-byte slot per distinct selector");
+    let stubs = result
+        .layout
+        .sections
+        .iter()
+        .find(|s| s.seg_name == "__TEXT" && s.name == "__objc_stubs")
+        .expect("the __objc_stubs section is planned");
+    let methname = result
+        .layout
+        .sections
+        .iter()
+        .find(|s| s.seg_name == "__TEXT" && s.name == "__objc_methname")
+        .expect("the __objc_methname section is planned");
+    // Slot i rebases to methname string i ("alloc\0" then "init\0").
+    for (i, (sel_off, str_off)) in [(0u64, 0u64), (8, 6)].into_iter().enumerate() {
+        let slot = selrefs
+            .pieces
+            .iter()
+            .find(|p| p.offset == sel_off)
+            .unwrap_or_else(|| panic!("selref slot {i} missing at offset {sel_off}"));
+        let target = slot
+            .fixup_slots
+            .iter()
+            .find_map(|(_, k)| match k {
+                pgr_core::FixupKind::Rebase { target_vaddr } => Some(*target_vaddr),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("selref slot {i} carries no rebase"));
+        assert_eq!(
+            target,
+            methname.vm_addr + str_off,
+            "selref slot {i} rebases to its methname string"
+        );
+    }
+    // The first stub's `ldr x1` word decodes against the first slot.
+    let bytes = pgr_emit::build_image(&result.layout, &result.objects).expect("the image emits");
+    let (stub_sect, fileoff) = section_named(&bytes, "__TEXT", "__objc_stubs")
+        .expect("the __objc_stubs section rides the output");
+    let start = (fileoff + u64::from(stub_sect.offset)) as usize;
+    let w1 = u32::from_le_bytes(bytes[start + 4..start + 8].try_into().unwrap());
+    assert_eq!(
+        w1 & 0xFFC0_03FF,
+        0xF940_0021,
+        "the stub's second word is ldr x1, [x1, #imm]"
+    );
+    let _ = stubs;
+}
+
+#[test]
 fn a_callsite_free_corpus_plans_no_objc_stubs() {
     // A corpus with no `_objc_msgSend$<selector>` callsite plans neither
     // `__objc_stubs` nor `__objc_methname` (the pre-M130 shape,
@@ -252,5 +318,13 @@ fn a_callsite_free_corpus_plans_no_objc_stubs() {
             .iter()
             .any(|s| s.name == "__objc_methname"),
         "no callsite, no __objc_methname"
+    );
+    assert!(
+        !result
+            .layout
+            .sections
+            .iter()
+            .any(|s| s.name == "__objc_selrefs"),
+        "no callsite, no synthesized __objc_selrefs"
     );
 }
