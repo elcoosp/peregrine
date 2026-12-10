@@ -493,8 +493,9 @@ fn packed_version(value: &str) -> Result<u32, FormatError> {
         // Components beyond the third are folded: keep the low 8 bits of the
         // sum so `1.2.3.4` still round-trips through the packed value.
         let extra: u32 = parts
-            .map(|p| p.parse::<u32>().unwrap_or(0))
-            .sum::<u32>()
+            .fold(0u32, |acc, p| {
+                acc.saturating_add(p.parse::<u32>().unwrap_or(0))
+            })
             .min(0xff);
         nums[2] = nums[2].saturating_add(extra).min(0xff);
     }
