@@ -298,7 +298,14 @@ pub fn summarize(bytes: &[u8]) -> Result<ObjectSummary, FormatError> {
                     fileoff: seg.fileoff,
                 });
                 for sect in sects {
-                    s.relocations += sect.nreloc;
+                    s.relocations =
+                        s.relocations
+                            .checked_add(sect.nreloc)
+                            .ok_or(FormatError::Invalid {
+                                offset: cmd.offset,
+                                what: "relocation count overflows the summary total",
+                                value: u64::from(sect.nreloc),
+                            })?;
                     for i in 0..sect.nreloc {
                         let off = sect.reloff as usize + i as usize * 8;
                         let r = RelocationInfo::parse(bytes, off)?;
@@ -364,5 +371,33 @@ mod tests {
         assert!(summarize(&[]).is_err());
         assert!(summarize(&[0u8; 8]).is_err());
         assert!(summarize(&[0xffu8; 32]).is_err());
+    }
+
+    #[test]
+    fn relocation_count_overflow_errors_not_panics() {
+        // One LC_SEGMENT_64 carrying two sections: the first claims one
+        // relocation (parseable in-file), the second claims u32::MAX, so
+        // the running u32 total would overflow — the fuzz-found shape
+        // (parse_any, `s.relocations += sect.nreloc`).
+        let mut buf = vec![0u8; 32 + 72 + 2 * 80 + 8];
+        let put = |buf: &mut [u8], off: usize, v: u32| {
+            buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        };
+        put(&mut buf, 0, 0xfeed_facf); // MH_MAGIC_64
+        put(&mut buf, 4, 0x0100_000c); // CPU_TYPE_ARM64
+        put(&mut buf, 12, 2); // MH_EXECUTE
+        put(&mut buf, 16, 1); // ncmds
+        put(&mut buf, 20, 72 + 2 * 80); // sizeofcmds
+        let seg = 32;
+        put(&mut buf, seg, 0x19); // LC_SEGMENT_64
+        put(&mut buf, seg + 4, 72 + 2 * 80);
+        put(&mut buf, seg + 64, 2); // nsects (after segname16 + 4×u64 + 2×u32)
+        let sect1 = seg + 72;
+        let trailing = buf.len() as u32 - 8;
+        put(&mut buf, sect1 + 56, trailing); // reloff -> the trailing 8 bytes
+        put(&mut buf, sect1 + 60, 1); // nreloc = 1
+        let sect2 = sect1 + 80;
+        put(&mut buf, sect2 + 60, u32::MAX); // nreloc = u32::MAX
+        assert!(summarize(&buf).is_err());
     }
 }
