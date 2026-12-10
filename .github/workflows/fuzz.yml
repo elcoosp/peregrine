@@ -28,23 +28,17 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
         with:
-          # cargo-fuzz builds `--target x86_64-unknown-linux-musl` with
-          # `-Zsanitizer=address`, which rebuilds std from source: it needs
-          # the musl target installed and the rust-src component present.
+          # cargo-fuzz rebuilds std with `-Zsanitizer=address`
+          # (-Zbuild-std by default on `run`), which needs rust-src.
           components: rust-src
-          targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
         with:
           # Bumped when the fuzz toolchain/link setup changes: artifacts
-          # cached from the pre-musl-tools runs poison the libFuzzer link.
-          shared-key: fuzz-musl-v2
+          # cached from the pre-gnu-target runs poison the libFuzzer link.
+          shared-key: fuzz-gnu-v3
           workspaces: |
             . -> target
             fuzz -> fuzz/target
-      - name: Install musl-tools (libfuzzer-sys needs a musl C++ compiler)
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools g++
-          sudo ln -sf "$(gcc -print-file-name=libgcc_s.so.1)" /usr/lib/x86_64-linux-musl/libgcc_s.so.1
       - name: Install cargo-fuzz
         uses: taiki-e/install-action@v2
         with:
@@ -61,17 +55,13 @@ jobs:
       - name: Run (${{ matrix.target }}, 120 s)
         env:
           RUSTFLAGS: "-C target-feature=-crt-static"
-          # Ubuntu's musl-tools ships x86_64-linux-musl-gcc but no g++;
-          # point cc-rs at the host g++ for the libFuzzer C++ sources.
-          CXX_x86_64_unknown_linux_musl: g++
-          CC_x86_64_unknown_linux_musl: x86_64-linux-musl-gcc
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: x86_64-linux-musl-gcc
-          # Ubuntu g++ defaults to _FORTIFY_SOURCE, turning libFuzzer's
-          # memcpy calls into __memcpy_chk@@GLIBC references that cannot
-          # link into the musl binary. Compile them plain.
-          CXXFLAGS: "-U_FORTIFY_SOURCE"
         run: |
+          # Force the host gnu target: cargo-fuzz's x86_64-linux-musl
+          # default needs a musl C++ toolchain Ubuntu does not package
+          # (host-g++-compiled libFuzzer objects reference GLIBC symbols
+          # and refuse to link into the musl binary).
           cargo +nightly fuzz run ${{ matrix.target }} \
+            --target x86_64-unknown-linux-gnu \
             -- -max_total_time=120 -rss_limit_mb=4096
       - name: Upload crash artifacts
         if: failure()
