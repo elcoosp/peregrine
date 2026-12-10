@@ -2622,6 +2622,24 @@ fn prepare_link(opts: &opts::Options) -> Result<(PreparedLink, Option<PoiCache>)
     if config.filetype != pgr_core::layout::OutputType::Execute {
         config.dynamic_linker = false;
     }
+    // The CodeDirectory identifier (mold's rule): install-name leaf, then
+    // `-final_output`, then the output-path leaf. An empty identifier
+    // produces an ad-hoc signature `codesign` refuses (and dyld SIGKILLs
+    // arm64 executables at exec), so the CLI lane derives it when the
+    // caller did not name it.
+    if config.ident.is_empty() {
+        let src = config
+            .install_name
+            .clone()
+            .or_else(|| opts.final_output.clone())
+            .unwrap_or_else(|| opts.output.clone());
+        config.ident = src
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("peregrine")
+            .to_string();
+    }
     // M3 export filters, M14 glob-widened, M100 the singular compose:
     // the ordered sources — each `-exported_symbol`/`-unexported_symbol`
     // occurrence carries one validated entry, each list file's lines

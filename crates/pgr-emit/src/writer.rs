@@ -141,6 +141,19 @@ fn write_image_body(
         source: e,
     })?;
     let result = (|| -> std::io::Result<()> {
+        // Executable images (MH_EXECUTE/DYLIB/BUNDLE in the header's
+        // filetype word) land mode 0755, like ld64's output; objects keep
+        // the create default. Without it a produced binary cannot be run
+        // as `./out`.
+        let filetype = u32::from_le_bytes(
+            buf.get(12..16)
+                .and_then(|b| b.try_into().ok())
+                .unwrap_or_default(),
+        );
+        if matches!(filetype, 2 | 6 | 8) {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        }
         // S1: preallocate the extent (the Linux/macOS-safe `ftruncate`
         // analogue of `fcntl(F_PREALLOCATE)`); every later write lands
         // inside the existing extent.
