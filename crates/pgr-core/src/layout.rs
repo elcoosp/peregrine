@@ -5536,9 +5536,15 @@ fn build_bucket_pieces(
                         synth: None,
                     });
                 }
-            } else if section_piece_count == 0 && !has_non_dead_atoms {
-                // Section has no non-dead atoms at all (empty or fully dead-stripped):
-                // emit a whole-section piece so relocations can be handled.
+            } else if section_piece_count == 0
+                && !has_non_dead_atoms
+                && !in_sect.relocs.is_empty()
+            {
+                // Section has no non-dead atoms at all (empty or fully dead-stripped)
+                // but carries relocations: emit a whole-section piece so those
+                // relocations can be handled. A fully dead section with no
+                // relocations contributes nothing and stays omitted — emitting
+                // it would resurrect stripped bytes.
                 pieces_of_bucket[bi].push(Piece {
                     file: obj.file,
                     in_sect: si,
