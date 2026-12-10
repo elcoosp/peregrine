@@ -157,7 +157,10 @@ pub(crate) fn check_init_offsets(bytes: &[u8], img: &ParsedImage<'_>, report: &m
         for (i, entry) in read_entries(bytes, s).iter().enumerate() {
             let target = text_vmaddr.wrapping_add(u64::from(*entry));
             let seg = img.segments.iter().find(|seg| {
-                seg.vmsize > 0 && target >= seg.vmaddr && target < seg.vmaddr + seg.vmsize
+                seg.vmsize > 0
+                    && target
+                        .checked_sub(seg.vmaddr)
+                        .is_some_and(|off| off < seg.vmsize)
             });
             match seg {
                 None => {
