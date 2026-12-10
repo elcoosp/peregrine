@@ -1945,8 +1945,7 @@ fn scan_needs(
                 // minuend's GOT slot here, whatever the anchor's target
                 // kind (extern or per-object local stab copy).
                 if in_sect.name == "__swift5_typeref"
-                    && let RelocKind::Subtractor { minuend } = r.kind
-                    && let RelocTarget::Extern(mid) = minuend
+                    && let RelocKind::Subtractor { .. } = r.kind
                 {
                     let anchor_name = match r.target {
                         RelocTarget::Extern(aid) => interner.name(aid),
@@ -1957,7 +1956,6 @@ fn scan_needs(
                         RelocTarget::Section(_) => String::new(),
                     };
                     if anchor_name.starts_with("_symbolic") {
-                        needs.push_got(mid);
                         continue;
                     }
                 }
