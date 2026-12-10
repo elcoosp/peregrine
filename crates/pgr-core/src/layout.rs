@@ -28,10 +28,10 @@ use pgr_format::consts::{
     BIND_SPECIAL_DYLIB_FLAT_LOOKUP, BIND_SPECIAL_DYLIB_MAIN_EXECUTABLE, INDIRECT_SYMBOL_LOCAL,
     MH_BINDS_TO_WEAK, MH_TWOLEVEL, MH_WEAK_DEFINES, N_ABS, N_EXT, N_PEXT, N_SECT, N_UNDF,
     N_WEAK_DEF, N_WEAK_REF, REFERENCED_DYNAMICALLY, S_ATTR_PURE_INSTRUCTIONS,
-    S_ATTR_SOME_INSTRUCTIONS, S_CSTRING_LITERALS, S_NON_LAZY_SYMBOL_POINTERS, S_REGULAR,
-    S_SYMBOL_STUBS, S_THREAD_LOCAL_REGULAR, S_THREAD_LOCAL_VARIABLES, S_THREAD_LOCAL_ZEROFILL,
-    S_ZEROFILL, SECTION_TYPE_MASK, STUB_SIZE_ARM64, VM_PROT_EXECUTE, VM_PROT_READ, VM_PROT_WRITE,
-    is_literal_section,
+    S_ATTR_SOME_INSTRUCTIONS, S_CSTRING_LITERALS, S_LITERAL_POINTERS, S_NON_LAZY_SYMBOL_POINTERS,
+    S_REGULAR, S_SYMBOL_STUBS, S_THREAD_LOCAL_REGULAR, S_THREAD_LOCAL_VARIABLES,
+    S_THREAD_LOCAL_ZEROFILL, S_ZEROFILL, SECTION_TYPE_MASK, STUB_SIZE_ARM64, VM_PROT_EXECUTE,
+    VM_PROT_READ, VM_PROT_WRITE, is_literal_section,
 };
 use rayon::prelude::*;
 
@@ -1854,6 +1854,17 @@ struct SynthNeeds {
     /// and its paired `__got` slot (for
     /// `__availability_version_check`) already rides `got`.
     platform_version_func: bool,
+    /// Address-taken atom starts: `(file, section, section-relative
+    /// value)` triples named by absolute relocations (`Page21`,
+    /// `PageOff12`, `Unsigned`, `Branch26`, the GOT-load shapes —
+    /// anything materializing the target's address, as opposed to
+    /// pair-relative results). Placement aligns these starts: the
+    /// consumer reads the target at its absolute address, and Swift
+    /// records' low-bit indirect protocol assumes even field
+    /// addresses. Dead atoms' relocations mark too (a superset —
+    /// extra pads before record starts are safe; missing marks are
+    /// not).
+    taken: std::collections::BTreeSet<(u32, usize, u64)>,
 }
 
 impl SynthNeeds {
@@ -1900,6 +1911,44 @@ fn scan_needs(
     for obj in objects {
         for (si, in_sect) in obj.sections.iter().enumerate() {
             for r in &in_sect.relocs {
+                // Address-taken marks (placement alignment): absolute
+                // relocations materialize their target's address, so
+                // the target atom start aligns; pair-relative results
+                // (`Subtractor`, `Branch32`, `RipRel32`) shift with
+                // their field and mark nothing. Dead atoms mark too
+                // (a superset — safe).
+                if matches!(
+                    r.kind,
+                    RelocKind::Unsigned
+                        | RelocKind::Branch26
+                        | RelocKind::Page21 { .. }
+                        | RelocKind::PageOff12 { .. }
+                        | RelocKind::GotLoadPage21 { .. }
+                        | RelocKind::GotLoadPageOff12 { .. }
+                        | RelocKind::GotRipRel32 { .. }
+                        | RelocKind::PointerToGot
+                        | RelocKind::Rel32
+                        | RelocKind::TlvpLoadPage21
+                        | RelocKind::TlvpLoadPageOff12
+                ) {
+                    match r.target {
+                        RelocTarget::Local(sym_idx) => {
+                            if let Some(sym) = obj.symbols.get(sym_idx)
+                                && let Some(s) = sym.section
+                            {
+                                needs.taken.insert((obj.file.0, s, sym.value));
+                            }
+                        }
+                        RelocTarget::Extern(id) => {
+                            if let Some(d) = res.def(id)
+                                && let Some(s) = d.section
+                            {
+                                needs.taken.insert((d.file.0, s, d.value));
+                            }
+                        }
+                        RelocTarget::Section(_) => {}
+                    }
+                }
                 // Debug: trace all Branch26 relocations for StateObject
                 if matches!(r.kind, RelocKind::Branch26) {
                     let name = interner.name(match r.target {
@@ -5979,19 +6028,114 @@ fn place(
             }
         }
     }
+    // Section-relative atom starts defined by a true global symbol
+    // (external, not private-extern, not stab/alt-entry): ld64
+    // 4-aligns every global atom — Swift records' low-bit indirect
+    // protocol assumes even field addresses — while local/private
+    // labels ride flush inside their records.
+    let mut global_starts: std::collections::HashMap<(u32, usize), Vec<u64>> =
+        std::collections::HashMap::new();
+    for obj in objects {
+        for (si, _) in obj.sections.iter().enumerate() {
+            let mut starts: Vec<u64> = obj
+                .symbols
+                .iter()
+                .filter(|s| {
+                    s.external && !s.pext && !s.stab && !s.alt_entry && s.section == Some(si)
+                })
+                .map(|s| s.value)
+                .collect();
+            if !starts.is_empty() {
+                starts.sort_unstable();
+                starts.dedup();
+                global_starts.insert((obj.file.0, si), starts);
+            }
+        }
+    }
     let mut sections: Vec<PlacedSection> = Vec::with_capacity(buckets.len());
     for (bi, (seg_name, name, flags, zerofill)) in buckets.iter().enumerate() {
         let mut cursor = 0u64;
         let mut max_align = 0u32;
         let mut pieces = core::mem::take(&mut pieces_of_bucket[bi]);
-        for p in &mut pieces {
-            max_align = max_align.max(p.align_log2);
-            let modulus = 1u64 << p.align_log2;
-            let residue = piece_align_residue(&chained_offsets, objects, p, modulus);
-            let rem = cursor % modulus;
-            cursor += (residue + modulus - rem) % modulus;
-            p.offset = cursor;
-            cursor += p.size;
+        // Pieces contiguous in their input section ride flush: ld64
+        // preserves in-section relative offsets, so alignment padding
+        // lands only at discontinuities (section/atom starts after a
+        // gap, a dead or folded atom, or another file's content) —
+        // never inside contiguous content such as a reflection entry
+        // split across stab atoms. The exception is a piece starting
+        // an atom the linker must align: a global atom (ld64 4-aligns
+        // every global) or an address-taken atom (an absolute
+        // relocation materializes its address, and Swift records'
+        // low-bit indirect protocol assumes even field addresses).
+        // The pad lands before a record start, never inside one.
+        let contiguous_with_prev = |idx: usize, pieces: &[Piece]| -> bool {
+            idx > 0 && {
+                let prev = &pieces[idx - 1];
+                let cur = &pieces[idx];
+                prev.file == cur.file
+                    && prev.in_sect == cur.in_sect
+                    && prev.in_range.end == cur.in_range.start
+            }
+        };
+        let starts_aligned_atom = |p: &Piece| -> bool {
+            if p.synth.is_some() || p.common_name.is_some() || p.zerofill || p.in_sect == usize::MAX
+            {
+                return false;
+            }
+            let Some(obj) = objects.get(p.file.0 as usize) else {
+                return false;
+            };
+            let Some(sect) = obj.sections.get(p.in_sect) else {
+                return false;
+            };
+            let rel = p.in_range.start.saturating_sub(sect.data.start);
+            global_starts
+                .get(&(p.file.0, p.in_sect))
+                .is_some_and(|starts| starts.binary_search(&rel).is_ok())
+                || needs.taken.contains(&(p.file.0, p.in_sect, rel))
+        };
+        for idx in 0..pieces.len() {
+            max_align = max_align.max(pieces[idx].align_log2);
+            // Discontinuities align to the piece's full alignment (with
+            // the chained-slot residue); mid-run aligned-atom starts
+            // align to 4 only — dead-strip removals shift run parity,
+            // and the trigger compensates minimally, so an already
+            // 4-aligned interior (a record split across atoms) pads
+            // zero and stays intact.
+            let triggered = !contiguous_with_prev(idx, &pieces);
+            let mid_run = !triggered && starts_aligned_atom(&pieces[idx]);
+            if triggered || mid_run {
+                let modulus = if triggered {
+                    1u64 << pieces[idx].align_log2
+                } else {
+                    4
+                };
+                // The contiguous run starting here bounds the residue
+                // lookahead: slots past the run belong to later runs.
+                let run_end = {
+                    let mut end = pieces[idx].in_range.end;
+                    let mut j = idx + 1;
+                    while j < pieces.len()
+                        && pieces[j].file == pieces[idx].file
+                        && pieces[j].in_sect == pieces[idx].in_sect
+                        && pieces[j].in_range.start == end
+                    {
+                        end = pieces[j].in_range.end;
+                        j += 1;
+                    }
+                    let sect_start = objects
+                        .get(pieces[idx].file.0 as usize)
+                        .and_then(|o| o.sections.get(pieces[idx].in_sect))
+                        .map_or(0, |s| s.data.start);
+                    end.saturating_sub(sect_start)
+                };
+                let residue =
+                    piece_align_residue(&chained_offsets, objects, &pieces[idx], modulus, run_end);
+                let rem = cursor % modulus;
+                cursor += (residue + modulus - rem) % modulus;
+            }
+            pieces[idx].offset = cursor;
+            cursor += pieces[idx].size;
         }
         let (align, size) = if name == "__chain_starts" {
             (2u32, chain_starts_size as u64)
@@ -9447,6 +9591,7 @@ fn piece_align_residue(
     objects: &[InputObject],
     piece: &Piece,
     modulus: u64,
+    run_end: u64,
 ) -> u64 {
     if modulus <= 1 || piece.in_sect == usize::MAX {
         return 0;
@@ -9464,8 +9609,10 @@ fn piece_align_residue(
     // The run's first slot may sit in a following contiguous piece (the
     // window runs place one aligned piece per atom/section run and ride
     // the rest flush): the first piece carries the run's residue from
-    // the first slot at or after its start.
-    let Some(&fo) = fos.iter().find(|&&fo| fo >= piece_start) else {
+    // the first slot at or after its start, bounded by the run's end —
+    // a slot in a later run carries that run's own residue, and letting
+    // it pull this piece's start would pad inside contiguous content.
+    let Some(&fo) = fos.iter().find(|&&fo| fo >= piece_start && fo < run_end) else {
         return 0;
     };
     (modulus - ((fo - piece_start) % modulus)) % modulus
