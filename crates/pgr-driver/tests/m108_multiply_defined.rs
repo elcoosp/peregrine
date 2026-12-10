@@ -161,8 +161,10 @@ fn warning_and_suppress_plan_identical_images() {
     let b = definer(&dir, "b.o", false, 0xBB);
     let (a, b) = (a.display().to_string(), b.display().to_string());
     let mut images = Vec::new();
-    for (name, value) in [("warn", "warning"), ("suppress", "suppress")] {
-        let out = dir.join(name).display().to_string();
+    for (_name, value) in [("warn", "warning"), ("suppress", "suppress")] {
+        // One output path for both faces: the CodeDirectory identifier
+        // derives from the output leaf.
+        let out = dir.join("app").display().to_string();
         let (code, _) = spawn_pgr(&["-o", &out, "-multiply_defined", value, &a, &b]);
         assert_eq!(code, Some(0), "the {value} face links");
         images.push(std::fs::read(&out).expect("the image reads"));

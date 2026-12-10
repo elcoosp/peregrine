@@ -218,11 +218,11 @@ fn the_default_link_stays_byte_identical() {
     // The seam adds nothing on a clean link: a default-base link and an
     // explicit `-pagezero_size 0x100000000` link plan the same bytes.
     let dir = scratch("identity");
-    let implicit = link_exe(&dir, "hello_a", &[]);
-    let explicit = link_exe(&dir, "hello_b", &["-pagezero_size", "0x100000000"]);
+    let implicit = link_exe(&dir, "hello", &[]);
+    let explicit = link_exe(&dir, "hello", &["-pagezero_size", "0x100000000"]);
     assert_eq!(implicit, explicit, "the default is the explicit default");
     // The control: a genuinely moved base does change the bytes.
-    let moved = link_exe(&dir, "hello_c", &["-pagezero_size", "0x40000000"]);
+    let moved = link_exe(&dir, "hello", &["-pagezero_size", "0x40000000"]);
     assert_ne!(implicit, moved, "the base is on the image");
 }
 
@@ -230,7 +230,7 @@ fn the_default_link_stays_byte_identical() {
 fn the_resident_cycle_carries_the_custom_base() {
     // One-shot reference.
     let dir = scratch("resident_ref");
-    let one_shot = link_exe(&dir, "hello_ref", &["-pagezero_size", "0x40000000"]);
+    let one_shot = link_exe(&dir, "hello", &["-pagezero_size", "0x40000000"]);
 
     // The same link through the resident path: the daemon relinks with
     // the same config, so the configured base crossed the wire (v8).

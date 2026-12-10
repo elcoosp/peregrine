@@ -193,7 +193,7 @@ fn the_default_link_stays_byte_identical() {
 fn the_resident_cycle_carries_the_reserve() {
     // One-shot reference.
     let dir = scratch("resident_ref");
-    let one_shot = link_exe(&dir, "hello_ref", &["-stack_size", "0x1000000"]);
+    let one_shot = link_exe(&dir, "hello", &["-stack_size", "0x1000000"]);
 
     // The same link through the resident path: the daemon relinks with
     // the same config, so the named reserve crossed the wire (v11).

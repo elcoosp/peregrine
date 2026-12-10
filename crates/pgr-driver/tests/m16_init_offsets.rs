@@ -234,13 +234,13 @@ fn the_default_and_the_explicit_off_stay_byte_identical() {
     // explicit `-no_init_offsets` link plan the same bytes, and the
     // offsets form moves them (the control).
     let dir = scratch("identity");
-    let implicit = link_exe(&dir, "hello_a", &[]);
-    let explicit_off = link_exe(&dir, "hello_b", &["-no_init_offsets"]);
+    let implicit = link_exe(&dir, "hello", &[]);
+    let explicit_off = link_exe(&dir, "hello", &["-no_init_offsets"]);
     assert_eq!(
         implicit, explicit_off,
         "the default is the explicit off (the M1-locked classic form)"
     );
-    let named = link_exe(&dir, "hello_c", &["-init_offsets"]);
+    let named = link_exe(&dir, "hello", &["-init_offsets"]);
     assert_ne!(implicit, named, "the form is on the image");
 }
 
@@ -334,7 +334,7 @@ fn the_relocatable_output_refuses_the_flag() {
 fn the_resident_cycle_carries_the_form() {
     // One-shot reference.
     let dir = scratch("resident_ref");
-    let one_shot = link_exe(&dir, "hello_ref", &["-init_offsets"]);
+    let one_shot = link_exe(&dir, "hello", &["-init_offsets"]);
 
     // The same link through the resident path: the daemon relinks with
     // the same config, so the configured form crossed the wire (v9).

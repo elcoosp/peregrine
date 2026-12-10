@@ -112,11 +112,12 @@ fn whatsloaded_prints_the_loaded_objects() {
     // The image is byte-identical to the un-named decision's (the face
     // never moves the bytes): the same link without the flag produces
     // the same image.
-    let plain = dir.join("plain");
+    let inventory = std::fs::read(&out).expect("the inventory image reads");
+    let plain = dir.join("app");
     let (code, _) = spawn_pgr(&["-o", &plain.display().to_string(), &a, &b]);
     assert_eq!(code, Some(0));
     assert_eq!(
-        std::fs::read(&out).expect("the inventory image reads"),
+        inventory,
         std::fs::read(&plain).expect("the plain image reads"),
         "the face never moves the bytes"
     );

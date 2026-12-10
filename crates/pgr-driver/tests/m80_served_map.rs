@@ -158,8 +158,9 @@ fn the_served_map_matches_the_cold_render() {
     // The resident link asking for the map: the session's own walk
     // renders the placed image's report, the reply's IMAGE tail carries
     // it verbatim, the client writes the file.
+    std::fs::create_dir_all(dir.join("warm")).unwrap();
     let (ok, _stdout, stderr) = run_pgr(
-        &dir.join("warm-out"),
+        &dir.join("warm/cold-out"),
         &main,
         &greet,
         &[
@@ -195,8 +196,9 @@ fn the_fallback_writes_the_one_shot_map() {
     // one-shot link (whose own render writes) produces the outcome.
     let dead = socket_for("fallback");
     let _ = std::fs::remove_file(&dead);
+    std::fs::create_dir_all(dir.join("warm")).unwrap();
     let (ok, _stdout, stderr) = run_pgr(
-        &dir.join("warm-out"),
+        &dir.join("warm/cold-out"),
         &main,
         &greet,
         &[

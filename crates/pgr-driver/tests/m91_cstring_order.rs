@@ -261,7 +261,7 @@ fn the_resident_cstring_link_matches_the_cold_bytes() {
     );
     assert!(ok, "the cold cstring link runs: {stderr}");
     let cold = std::fs::read(&cold_path).expect("the cold image reads");
-    let warm_path = dir.join("warm");
+    let warm_path = dir.join("cold");
     let (ok, _stdout, stderr) = run_pgr(
         &warm_path,
         &obj,

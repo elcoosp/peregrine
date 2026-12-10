@@ -240,8 +240,8 @@ fn a_custom_decision_links_and_verifies_strict() {
 #[test]
 fn the_explicit_house_value_links_byte_identical_to_the_default() {
     let dir = scratch("house");
-    let default = link_exe(&dir, "hello_default", &[]);
-    let explicit = link_exe(&dir, "hello_explicit", &["-segprot", "__DATA", "rw", "rw"]);
+    let default = link_exe(&dir, "hello", &[]);
+    let explicit = link_exe(&dir, "hello", &["-segprot", "__DATA", "rw", "rw"]);
     assert_eq!(
         default, explicit,
         "naming the house pair plans the default bytes"
@@ -252,7 +252,7 @@ fn the_explicit_house_value_links_byte_identical_to_the_default() {
 fn the_resident_cycle_carries_the_decision() {
     // One-shot reference.
     let dir = scratch("resident_ref");
-    let one_shot = link_exe(&dir, "hello_ref", &["-segprot", "__DATA_CONST", "rw", "r"]);
+    let one_shot = link_exe(&dir, "hello", &["-segprot", "__DATA_CONST", "rw", "r"]);
 
     // The same link through the resident path: the daemon relinks with
     // the same config, so the named decisions crossed the wire (v10).

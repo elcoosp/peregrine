@@ -125,7 +125,7 @@ fn the_unresolved_weak_import_refuses_with_the_fix() {
     let dir = scratch("refuse");
     let inputs = corpus(&dir, "refuse", false);
     // The default ships the dyld lookup bind (the pre-M50 shape).
-    let image = link(&dir, "app_default", &inputs, &[]).expect("the default ships the lookup bind");
+    let image = link(&dir, "app", &inputs, &[]).expect("the default ships the lookup bind");
     let report = verify(&image, &strict());
     assert!(
         report.is_ok(&strict()),
@@ -150,8 +150,8 @@ fn the_unresolved_weak_import_refuses_with_the_fix() {
 fn the_resolved_weak_bind_links_and_verifies_under_both() {
     let dir = scratch("resolved");
     let inputs = corpus(&dir, "resolved", true);
-    let default = link(&dir, "app_default", &inputs, &[]).expect("the default links");
-    let named = link(&dir, "app_named", &inputs, &["-no_weak_imports"])
+    let default = link(&dir, "app", &inputs, &[]).expect("the default links");
+    let named = link(&dir, "app", &inputs, &["-no_weak_imports"])
         .expect("the link-time resolution never refuses");
     assert_eq!(
         default, named,

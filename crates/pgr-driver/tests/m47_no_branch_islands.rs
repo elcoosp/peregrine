@@ -140,8 +140,10 @@ fn in_range_links_stay_byte_identical_under_the_knob() {
     // nothing to refuse — and both images verify strict.
     let dir = scratch("parity");
     let (main, far) = in_range_objects(&dir);
-    let plain = dir.join("plain");
-    let suppressed = dir.join("suppressed");
+    let plain = dir.join("a/hello");
+    let suppressed = dir.join("b/hello");
+    std::fs::create_dir_all(plain.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(suppressed.parent().unwrap()).unwrap();
     for (out, extra) in [
         (&plain, &[] as &[&str]),
         (&suppressed, &["-no_branch_islands"]),

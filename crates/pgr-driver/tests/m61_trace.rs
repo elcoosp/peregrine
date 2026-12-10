@@ -247,9 +247,9 @@ fn the_traced_link_matches_the_plain_link() {
     let dir = scratch("parity");
     let trace = dir.join("trace.json");
     run_binary(&dir, "plain", &[]);
-    run_binary(&dir, "traced", &["--trace", trace.to_str().unwrap()]);
     let plain = std::fs::read(dir.join("plain")).expect("the plain image");
-    let traced = std::fs::read(dir.join("traced")).expect("the traced image");
+    run_binary(&dir, "plain", &["--trace", trace.to_str().unwrap()]);
+    let traced = std::fs::read(dir.join("plain")).expect("the traced image");
     assert_eq!(
         plain, traced,
         "the traced link plans the identical image (the parity gate)"

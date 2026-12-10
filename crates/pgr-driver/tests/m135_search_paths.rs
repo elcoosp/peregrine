@@ -234,9 +234,9 @@ fn the_flags_parse_and_name_the_decision() {
 #[test]
 fn the_explicit_paths_first_face_is_byte_identical_to_the_default() {
     let dir = scratch("default_parity");
-    let default = link_image(&dir, "hello_default", &[]);
+    let default = link_image(&dir, "hello", &[]);
     let dir2 = scratch("explicit_parity");
-    let explicit = link_image(&dir2, "hello_explicit", &["-search_paths_first"]);
+    let explicit = link_image(&dir2, "hello", &["-search_paths_first"]);
     assert_eq!(
         default, explicit,
         "naming the default face plans the default bytes"
@@ -356,7 +356,7 @@ fn resolve_lib_probe_order_follows_the_face() {
 fn the_resident_cycle_plans_the_same_bytes() {
     // One-shot reference under the flag.
     let dir = scratch("resident_ref");
-    let one_shot = link_image(&dir, "hello_ref", &["-search_dylibs_first"]);
+    let one_shot = link_image(&dir, "hello", &["-search_dylibs_first"]);
 
     // The same link through the resident path: the client resolves the
     // search itself (Pass 0), the request carries the resolved bytes.

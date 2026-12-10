@@ -141,17 +141,17 @@ fn the_entry_free_corpus_plans_the_pre_m34_bytes() {
 fn the_cached_lane_stays_byte_identical() {
     let dir = scratch("cached");
     let obj = corpus(&dir, "cached", true);
-    let plain = link(&dir, "plain", &obj, &[]);
+    let plain = link(&dir, "app", &obj, &[]);
     let cached = link(
         &dir,
-        "cached",
+        "app",
         &obj,
         &["-cache", ".pgr-cache", "-cache_max", "10"],
     );
     // Warm the cache with a second link, then compare against one-shot.
     let warm = link(
         &dir,
-        "warm",
+        "app",
         &obj,
         &["-cache", ".pgr-cache", "-cache_max", "10"],
     );

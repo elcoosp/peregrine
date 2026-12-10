@@ -204,7 +204,7 @@ fn the_resident_ordered_link_matches_the_cold_bytes() {
     // session's own walk ranks the entries the client named — the bytes
     // the reply carries are the cold lane's.
     let (ok, _stdout, stderr) = run_pgr(
-        &dir.join("warm"),
+        &dir.join("cold"),
         &obj,
         &[
             "-order_file",
@@ -215,7 +215,7 @@ fn the_resident_ordered_link_matches_the_cold_bytes() {
         ],
     );
     assert!(ok, "the resident ordered link runs: {stderr}");
-    let warm = std::fs::read(dir.join("warm")).expect("the served image reads");
+    let warm = std::fs::read(dir.join("cold")).expect("the served image reads");
     assert_eq!(
         cold, warm,
         "one table, one walk — either lane, the same bytes"

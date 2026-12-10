@@ -396,7 +396,7 @@ fn the_resident_sectorder_link_matches_the_cold_bytes() {
     let cold = std::fs::read(&cold_path).expect("the cold image reads");
     // The resident lane: the composed table rides the config tail (the
     // M81 carriage — one table, the session's own walk ranks it).
-    let warm_path = dir.join("warm");
+    let warm_path = dir.join("cold");
     let (ok, _stdout, stderr) = run_pgr(
         &warm_path,
         &obj,

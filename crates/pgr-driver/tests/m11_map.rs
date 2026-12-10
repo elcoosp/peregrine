@@ -104,11 +104,13 @@ fn two_links_render_identical_maps() {
     // Determinism: the same inputs map byte-for-byte (the double-link
     // gate the repo holds everywhere, applied to the report).
     let mut maps = Vec::new();
-    for i in 0..2 {
+    for _i in 0..2 {
         let dir = scratch("m11det");
         let obj = hello_o(&dir);
-        let out = dir.join(format!("hello{i}"));
-        let map_path = dir.join(format!("hello{i}.map"));
+        // Same output leaf both runs (the CodeDirectory identifier and
+        // the map's output line derive from it).
+        let out = dir.join("hello");
+        let map_path = dir.join("hello.map");
         let argv = args(&[
             "-o",
             out.to_str().unwrap(),

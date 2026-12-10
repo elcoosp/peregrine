@@ -164,10 +164,10 @@ fn the_unused_dylib_drops_and_verifies_strict() {
 fn the_cached_lane_stays_byte_identical_under_the_knob() {
     let dir = scratch("cache");
     let inputs = corpus(&dir, "cached");
-    let plain = link(&dir, "app_plain", &inputs, &["-dead_strip_dylibs"]);
+    let plain = link(&dir, "app", &inputs, &["-dead_strip_dylibs"]);
     let cached = link(
         &dir,
-        "app_cached",
+        "app",
         &inputs,
         &[
             "-dead_strip_dylibs",
@@ -181,7 +181,7 @@ fn the_cached_lane_stays_byte_identical_under_the_knob() {
     );
     let warm = link(
         &dir,
-        "app_warm",
+        "app",
         &inputs,
         &[
             "-dead_strip_dylibs",

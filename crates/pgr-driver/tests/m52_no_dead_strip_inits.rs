@@ -187,8 +187,8 @@ fn the_knob_keeps_the_term_routine_and_verifies_strict() {
 #[test]
 fn without_dead_strip_both_shapes_are_byte_identical() {
     let dir = scratch("inert");
-    let plain = link(&dir, "hello_plain", &[]);
-    let knobbed = link(&dir, "hello_knob", &["-no_dead_strip_inits_and_terms"]);
+    let plain = link(&dir, "hello", &[]);
+    let knobbed = link(&dir, "hello", &["-no_dead_strip_inits_and_terms"]);
     assert_eq!(
         plain, knobbed,
         "off the strip the decision never fires — the bytes do not move"

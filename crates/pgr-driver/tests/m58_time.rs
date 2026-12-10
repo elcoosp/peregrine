@@ -216,10 +216,11 @@ fn the_timed_link_matches_the_plain_link_byte_for_byte() {
     let dir = scratch("parity");
     let plain = parse(&dir, &[]).expect("the argv parses");
     let quiet = pgr_driver::run(&plain).expect("the plain link runs");
-    let mut timed = parse(&dir, &["--time"]).expect("the argv parses");
-    timed.output = dir.join("timed").display().to_string();
-    let tracked = pgr_driver::run(&timed).expect("the timed link runs");
+    // Same output leaf for both (the CodeDirectory identifier derives
+    // from it); read the plain bytes before the timed link overwrites.
     let plain_bytes = std::fs::read(dir.join(&plain.output)).expect("the plain image reads");
+    let timed = parse(&dir, &["--time"]).expect("the argv parses");
+    let tracked = pgr_driver::run(&timed).expect("the timed link runs");
     let timed_bytes = std::fs::read(dir.join(&timed.output)).expect("the timed image reads");
     assert_eq!(plain_bytes, timed_bytes, "reporting never moves a byte");
     assert_eq!(quiet.file_size, tracked.file_size);

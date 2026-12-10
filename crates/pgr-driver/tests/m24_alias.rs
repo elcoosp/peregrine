@@ -249,7 +249,7 @@ fn an_aliased_dylib_ships_both_names() {
 fn the_resident_cycle_carries_the_aliases() {
     // One-shot reference.
     let dir = scratch("resident_ref");
-    let one_shot = link(&dir, "hello_ref", &[], &["-alias", "_shim", "_lib_fn"]);
+    let one_shot = link(&dir, "hello", &[], &["-alias", "_shim", "_lib_fn"]);
 
     // The same link through the resident path: the daemon relinks with
     // the same config, so the named pairs crossed the wire (v16).

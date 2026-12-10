@@ -283,9 +283,10 @@ fn the_resident_arm64e_link_matches_the_cold_bytes() {
 
     cold.resident = true;
     cold.resident_socket = Some(sock.display().to_string());
-    cold.output = dir.join("warm").display().to_string();
+    // Same output leaf as the cold run: the CodeDirectory identifier
+    // derives from it, so a renamed output would (correctly) differ.
     run(&cold).expect("the resident arm64e link runs");
-    let warm_bytes = std::fs::read(dir.join("warm")).unwrap();
+    let warm_bytes = std::fs::read(dir.join("cold")).unwrap();
     assert_eq!(
         cold_bytes, warm_bytes,
         "one family, one walk — either lane, the same bytes"
@@ -296,7 +297,7 @@ fn the_resident_arm64e_link_matches_the_cold_bytes() {
         "the served image declares the arm64e family"
     );
     assert!(
-        strict_verify(&dir.join("warm")),
+        strict_verify(&dir.join("cold")),
         "the served image verifies"
     );
     let _ = std::fs::remove_dir_all(&dir);

@@ -257,13 +257,13 @@ fn the_container_adds_nothing_the_pipeline_sees() {
     let items = argv("u");
     let through_container = link(
         &dir,
-        "through-container",
+        "app",
         &items.iter().map(String::as_str).collect::<Vec<_>>(),
     );
     let items = argv("plain");
     let through_plain = link(
         &dir,
-        "through-plain",
+        "app",
         &items.iter().map(String::as_str).collect::<Vec<_>>(),
     );
     assert_eq!(

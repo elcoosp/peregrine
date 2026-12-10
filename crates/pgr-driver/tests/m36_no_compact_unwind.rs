@@ -140,8 +140,8 @@ fn the_suppressed_link_is_the_entry_free_link_byte_for_byte() {
     let dir = scratch("bytes");
     let carried = corpus(&dir, "carried", true);
     let plain = corpus(&dir, "plain", false);
-    let suppressed = link(&dir, "app_sup", &carried, &["-no_compact_unwind"]);
-    let entry_free = link(&dir, "app_free", &plain, &[]);
+    let suppressed = link(&dir, "app", &carried, &["-no_compact_unwind"]);
+    let entry_free = link(&dir, "app", &plain, &[]);
     assert_eq!(
         suppressed, entry_free,
         "the suppression plans the pre-M34 bytes exactly"
@@ -152,10 +152,10 @@ fn the_suppressed_link_is_the_entry_free_link_byte_for_byte() {
 fn the_cached_lane_stays_byte_identical_under_the_knob() {
     let dir = scratch("cache");
     let obj = corpus(&dir, "cached", true);
-    let plain = link(&dir, "app_plain", &obj, &["-no_compact_unwind"]);
+    let plain = link(&dir, "app", &obj, &["-no_compact_unwind"]);
     let cached = link(
         &dir,
-        "app_cached",
+        "app",
         &obj,
         &[
             "-no_compact_unwind",

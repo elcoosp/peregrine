@@ -183,8 +183,11 @@ fn an_x_executable_links_verifies_strict_and_empties_the_range() {
 #[test]
 fn the_named_keep_links_byte_identical_to_the_default() {
     let dir = scratch("keep");
-    let default = link(&dir, "hello_default", &[], &[]);
-    let kept = link(&dir, "hello_kept", &[], &["-keep_local_symbols"]);
+    // Same output leaf for both (the CodeDirectory identifier derives
+    // from it); the kept link overwrites the default's file after its
+    // bytes are read.
+    let default = link(&dir, "hello", &[], &[]);
+    let kept = link(&dir, "hello", &[], &["-keep_local_symbols"]);
     assert_eq!(
         default, kept,
         "-keep_local_symbols is the default's mirror: the same bytes"

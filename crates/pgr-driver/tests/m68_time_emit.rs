@@ -206,11 +206,13 @@ fn the_timed_link_matches_the_plain_link_byte_for_byte() {
     let dir = scratch("parity");
     let plain = parse(&dir, &[]).expect("the argv parses");
     let quiet = pgr_driver::run(&plain).expect("the plain link runs");
-    let mut timed = parse(&dir, &["--time"]).expect("the argv parses");
-    timed.output = dir.join("timed").display().to_string();
+    // Same output leaf for both (the CodeDirectory identifier derives
+    // from it); read the plain bytes before the timed link overwrites.
+    let plain_bytes = std::fs::read(&quiet.output).expect("the plain image reads");
+    let timed = parse(&dir, &["--time"]).expect("the argv parses");
     let loud = pgr_driver::run(&timed).expect("the timed link runs");
     assert_eq!(
-        std::fs::read(&quiet.output).expect("the plain image reads"),
+        plain_bytes,
         std::fs::read(&loud.output).expect("the timed image reads"),
         "the parity gate: the observed run ships the plain run's bytes"
     );

@@ -136,8 +136,8 @@ fn the_named_face_is_byte_identical_to_the_default() {
     // The knob is byte-identity — the cpusubtype word is ALL either way,
     // so the named image is byte-identical to the default.
     let dir = scratch("byte_identity");
-    let default = link(&dir, "default", &[], &[]);
-    let forced = link(&dir, "forced", &[], &["-force_cpusubtype_ALL"]);
+    let default = link(&dir, "hello", &[], &[]);
+    let forced = link(&dir, "hello", &[], &["-force_cpusubtype_ALL"]);
     assert_eq!(default, forced, "the named face is the pre-knob shape");
     let _ = std::fs::remove_dir_all(&dir);
 }

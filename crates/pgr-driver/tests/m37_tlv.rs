@@ -348,10 +348,10 @@ fn the_relocatable_output_round_trips_the_tlv_surface() {
 fn the_cached_lane_stays_byte_identical() {
     let dir = scratch("cache");
     let obj = corpus(&dir, "cached");
-    let plain = link(&dir, "app_plain", &obj, &[]);
+    let plain = link(&dir, "app", &obj, &[]);
     let cache_dir = dir.join("pgr-cache");
     let cache = cache_dir.display().to_string();
-    let cached = link(&dir, "app_cached", &obj, &["-cache", &cache]);
+    let cached = link(&dir, "app", &obj, &["-cache", &cache]);
     assert_eq!(
         plain, cached,
         "the cached parse plans the same TLV carriage, byte for byte"

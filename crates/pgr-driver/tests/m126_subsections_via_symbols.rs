@@ -168,8 +168,8 @@ fn the_named_off_face_is_byte_identical_to_the_default() {
     // default (the bit is off either way) — the byte-identity lock the
     // M122 `-pie` pattern rides (the named off is the pre-knob shape).
     let dir = scratch("byte_identity");
-    let default = link(&dir, "default", &[], &[]);
-    let off = link(&dir, "off", &[], &["-no_allow_subsections_via_symbols"]);
+    let default = link(&dir, "hello", &[], &[]);
+    let off = link(&dir, "hello", &[], &["-no_allow_subsections_via_symbols"]);
     assert_eq!(default, off, "the named-off face is the pre-knob shape");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -229,12 +229,12 @@ fn the_double_link_is_byte_identical() {
     let host = host_executable(&dir);
     let a = link(
         &dir,
-        "a",
+        "app",
         &["-bundle_loader", host.display().to_string().as_str()],
     );
     let b = link(
         &dir,
-        "b",
+        "app",
         &["-bundle_loader", host.display().to_string().as_str()],
     );
     assert_eq!(a, b, "the double link is byte-identical (TDD §4.3)");

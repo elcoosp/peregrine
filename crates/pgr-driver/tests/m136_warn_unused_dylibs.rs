@@ -139,7 +139,8 @@ fn the_advisory_prints_and_the_link_exits_zero() {
 
     // The default stays silent (the bytes never move — the advisory is
     // a measurement).
-    let out2 = dir.join("app_silent");
+    let advised = std::fs::read(&out).unwrap();
+    let out2 = dir.join("app");
     let (code, stderr) = spawn_pgr(&[
         "-o",
         out2.to_str().unwrap(),
@@ -152,7 +153,7 @@ fn the_advisory_prints_and_the_link_exits_zero() {
         "the unnamed decision prints nothing: {stderr}"
     );
     assert_eq!(
-        std::fs::read(&out).unwrap(),
+        advised,
         std::fs::read(&out2).unwrap(),
         "the face never moves the bytes"
     );

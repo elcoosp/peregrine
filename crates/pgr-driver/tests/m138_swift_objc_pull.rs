@@ -261,8 +261,8 @@ fn the_load_report_names_the_decision() {
 fn the_objc_run_is_deterministic() {
     let dir = scratch("det");
     let inputs = corpus(&dir, "det");
-    let a = link(&dir, "app_a", &inputs, &["-ObjC"]);
-    let b = link(&dir, "app_b", &inputs, &["-ObjC"]);
+    let a = link(&dir, "app", &inputs, &["-ObjC"]);
+    let b = link(&dir, "app", &inputs, &["-ObjC"]);
     assert_eq!(
         a, b,
         "two runs of the probed pull plan identical bytes (TDD §4.3)"

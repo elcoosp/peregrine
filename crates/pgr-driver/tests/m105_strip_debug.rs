@@ -200,8 +200,11 @@ fn an_s_executable_links_verifies_strict_and_drops_the_debug_shape() {
 #[test]
 fn the_s_face_composes_with_no_function_starts_end_to_end() {
     let dir = scratch("compose");
-    let stripped = link(&dir, "hello_s", &[], &["-S"]);
-    let composed = link(&dir, "hello_s_nf", &[], &["-S", "-no_function_starts"]);
+    // Same output leaf for both (the CodeDirectory identifier derives
+    // from it); the composed link overwrites the stripped file after
+    // its bytes are read.
+    let stripped = link(&dir, "hello", &[], &["-S"]);
+    let composed = link(&dir, "hello", &[], &["-S", "-no_function_starts"]);
     assert_eq!(
         stripped, composed,
         "-S plans the -no_function_starts shape for the command it suppresses"

@@ -127,8 +127,8 @@ fn spawned_binary_prints_the_seat_stats() {
 #[test]
 fn double_link_is_byte_identical_under_the_seat() {
     let dir = scratch("double");
-    let first = link(&dir, "one", &[]);
-    let second = link(&dir, "two", &[]);
+    let first = link(&dir, "app", &[]);
+    let second = link(&dir, "app", &[]);
     assert_eq!(first, second, "the double link is byte-identical");
     let report = verify(&first, &strict());
     assert!(
@@ -147,9 +147,9 @@ fn cached_and_uncached_are_byte_identical_under_the_seat() {
     let dir = scratch("cache");
     let cache = dir.join(".pgr-cache");
     let cache_str = cache.display().to_string();
-    let plain = link(&dir, "plain", &[]);
-    let cached = link(&dir, "cached", &["-cache", &cache_str, "-cache_max", "10"]);
-    let warm = link(&dir, "warm", &["-cache", &cache_str, "-cache_max", "10"]);
+    let plain = link(&dir, "app", &[]);
+    let cached = link(&dir, "app", &["-cache", &cache_str, "-cache_max", "10"]);
+    let warm = link(&dir, "app", &["-cache", &cache_str, "-cache_max", "10"]);
     assert_eq!(plain, cached, "the cold cached link is byte-identical");
     assert_eq!(cached, warm, "the warm link is byte-identical");
     let _ = std::fs::remove_dir_all(&dir);

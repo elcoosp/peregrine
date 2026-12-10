@@ -196,10 +196,10 @@ fn the_ladder_traces_its_rungs_and_keeps_the_parity() {
     let patched = std::fs::read(dir.join("app")).unwrap();
     let plain_dir = scratch("plain");
     write_corpus(&plain_dir, true);
-    run_binary(&plain_dir, "plain", &["-incremental"]);
+    run_binary(&plain_dir, "app", &["-incremental"]);
     assert_eq!(
         patched,
-        std::fs::read(plain_dir.join("plain")).unwrap(),
+        std::fs::read(plain_dir.join("app")).unwrap(),
         "the observed relink patches the full link's bytes"
     );
 }

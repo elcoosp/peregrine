@@ -99,7 +99,8 @@ fn m7_response_file_drives_a_real_link() {
     pgr_driver::run(&opts).unwrap();
     assert!(out.is_file(), "the expanded command line linked");
     // And the same link built without the response file is byte-identical.
-    let out2 = dir.join("hi2.bin");
+    let out2 = dir.join("two/hi.bin");
+    std::fs::create_dir_all(out2.parent().unwrap()).unwrap();
     let mut plain = opts_with_inputs(&[obj.display().to_string()], &out2);
     plain.libs = vec!["greet".into()];
     plain.lib_dirs = vec![lib_dir.display().to_string()];

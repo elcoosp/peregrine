@@ -228,10 +228,10 @@ fn the_default_merges_and_the_suppression_keeps_verbatim() {
 fn the_cached_lane_stays_byte_identical_under_the_knob() {
     let dir = scratch("cache");
     let objs = corpus(&dir, "cached");
-    let plain = link(&dir, "app_plain", &objs, &["-no_deduplicate"]);
+    let plain = link(&dir, "app", &objs, &["-no_deduplicate"]);
     let cached = link(
         &dir,
-        "app_cached",
+        "app",
         &objs,
         &[
             "-no_deduplicate",
@@ -246,7 +246,7 @@ fn the_cached_lane_stays_byte_identical_under_the_knob() {
     // The warm lane too: the second cached link hits the entries.
     let warm = link(
         &dir,
-        "app_warm",
+        "app",
         &objs,
         &[
             "-no_deduplicate",

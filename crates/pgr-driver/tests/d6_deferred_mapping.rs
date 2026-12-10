@@ -94,8 +94,13 @@ fn spawn_pgr(argv: &[&str]) -> (Option<i32>, String, String) {
 fn cold_deferred_link_matches_the_resident_eager_face() {
     let dir = scratch("parity");
     let files = corpus(&dir);
-    let out_cold = dir.join("app_cold");
-    let out_eager = dir.join("app_eager");
+    // Same output leaf in two dirs: the CodeDirectory identifier derives
+    // from the output leaf, so differing leaves would (correctly) differ.
+    let out_cold = dir.join("cold/app");
+    let out_eager = dir.join("eager/app");
+    std::fs::create_dir_all(out_cold.parent().expect("the cold dir")).expect("the cold dir builds");
+    std::fs::create_dir_all(out_eager.parent().expect("the eager dir"))
+        .expect("the eager dir builds");
     let mut base: Vec<String> = vec![
         "-platform_version".into(),
         "macos".into(),

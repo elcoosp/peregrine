@@ -200,12 +200,15 @@ fn the_non_escalating_policies_plan_identical_images() {
     let obj = hole_object(&dir);
     let obj_str = obj.display().to_string();
     let mut images = Vec::new();
-    for (name, value) in [
+    for (_name, value) in [
         ("lookup", "dynamic_lookup"),
         ("warn", "warning"),
         ("suppress", "suppress"),
     ] {
-        let out = dir.join(name).display().to_string();
+        // One output path for all three: the CodeDirectory identifier
+        // derives from the output leaf, so differing leaves would
+        // (correctly) plan differing bytes.
+        let out = dir.join("app").display().to_string();
         let (code, _) = spawn_pgr(&["-o", &out, "-undefined", value, &obj_str]);
         assert_eq!(code, Some(0), "the {value} face links");
         images.push(std::fs::read(&out).expect("the image reads"));
