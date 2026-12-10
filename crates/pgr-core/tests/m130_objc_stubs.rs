@@ -11,7 +11,7 @@
 //! * a `__TEXT,__objc_methname` section deduping the selector strings
 //!   (NUL-terminated, content-addressed like `__cstring`);
 //! * a `__DATA,__objc_selrefs` section with one synthesized 8-byte slot
-//!   per distinct selector, rebasing to the methname string (the ObjC
+//!   per distinct selector, rebasing to the methname string (the `ObjC`
 //!   runtime registers each slot at image-init time and rewrites it to
 //!   the canonical SEL the stub's `ldr x1` reads);
 //! * a `__got` slot bound to `_objc_msgSend` (the chained-fixup bind
@@ -274,7 +274,7 @@ fn each_selector_plans_a_selref_slot_rebasing_to_its_methname() {
             .iter()
             .find_map(|(_, k)| match k {
                 pgr_core::FixupKind::Rebase { target_vaddr } => Some(*target_vaddr),
-                _ => None,
+                pgr_core::FixupKind::Bind { .. } => None,
             })
             .unwrap_or_else(|| panic!("selref slot {i} carries no rebase"));
         assert_eq!(

@@ -581,21 +581,26 @@ fn swift_registration_sections_are_dead_strip_roots() {
             .symbols
             .iter()
             .find(|s| result.interner.bytes(s.name) == b"_meta")
-            .map(|s| s.value)
-            .unwrap_or_else(|| {
-                let mut dump = String::new();
-                for s in &result.layout.sections {
-                    dump.push_str(&format!(
-                        "section {} pieces={:?}\n",
-                        s.name,
-                        s.pieces
-                            .iter()
-                            .map(|p| (p.file.0, p.in_sect, p.offset, p.size))
-                            .collect::<Vec<_>>()
-                    ));
-                }
-                panic!("_meta missing from the output symtab:\n{dump}")
-            });
+            .map_or_else(
+                || {
+                    use std::fmt::Write as _;
+                    let mut dump = String::new();
+                    for s in &result.layout.sections {
+                        writeln!(
+                            dump,
+                            "section {} pieces={:?}",
+                            s.name,
+                            s.pieces
+                                .iter()
+                                .map(|p| (p.file.0, p.in_sect, p.offset, p.size))
+                                .collect::<Vec<_>>()
+                        )
+                        .unwrap();
+                    }
+                    panic!("_meta missing from the output symtab:\n{dump}")
+                },
+                |s| s.value,
+            );
         let entry_addr = (placed.vm_addr + piece.offset + u64::from(*in_offset)) as i64;
         assert_eq!(
             *value,
@@ -605,7 +610,7 @@ fn swift_registration_sections_are_dead_strip_roots() {
     }
 }
 
-/// Typeref TypeMetadata symbolic references (`_symbolic` stab anchors)
+/// Typeref `TypeMetadata` symbolic references (`_symbolic` stab anchors)
 /// name the metadata record directly: in ld64 output every tag-01
 /// typeref displacement lands on the `Mn` record itself, never on a
 /// GOT cell (the indirect 0x02 references are the GOT-indirect ones).
