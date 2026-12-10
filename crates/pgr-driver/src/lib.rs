@@ -5279,7 +5279,23 @@ mod tests {
 
 #[test]
 fn test_libsystem_tbd_via_driver() {
-    let path = "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator26.4.sdk/usr/lib/libSystem.tbd";
+    // The SDK's libSystem.tbd, resolved through xcrun (never a hardcoded
+    // Xcode/SDK version path). Hosts without an iOS simulator SDK (CI
+    // Linux, or a Mac without Xcode) skip — the parser's own fixtures
+    // cover the .tbd surface there.
+    let sdk = std::process::Command::new("xcrun")
+        .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+    let Some(sdk) = sdk else { return };
+    let path_buf = std::path::PathBuf::from(sdk).join("usr/lib/libSystem.tbd");
+    if !path_buf.exists() {
+        return;
+    }
+    let path = path_buf.to_str().expect("the SDK path is utf-8");
     let bytes = std::fs::read(path).expect("read file");
     let result = tbd_to_dylib(path, &bytes, false, &[]);
     match result {
