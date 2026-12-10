@@ -61,6 +61,7 @@ jobs:
           # point cc-rs at the host g++ for the libFuzzer C++ sources.
           CXX_x86_64_unknown_linux_musl: g++
           CC_x86_64_unknown_linux_musl: x86_64-linux-musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: x86_64-linux-musl-gcc
         run: |
           cargo +nightly fuzz run ${{ matrix.target }} \
             -- -max_total_time=120 -rss_limit_mb=4096
