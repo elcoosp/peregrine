@@ -631,7 +631,15 @@ fn compact_unwind_relocations_are_resolved_in_finish() {
 
 #[test]
 fn foodtruck_kit_compact_unwind_distinct_range_starts() {
-    let path = "/Users/adm/Documents/Repos/peregrine/tests/corpus/foodtruck/build/DerivedData/Build/Products/Debug-iphonesimulator/FoodTruckKit.o";
+    // The fixture is a gitignored local build artifact (`tests/corpus/*/build/`), so it
+    // is absent on CI and on any other checkout. Resolve it relative to the workspace
+    // (never a hardcoded absolute path) and skip when it is not present; the synthetic
+    // distinct-range-start tests in this file cover the behaviour in CI.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/foodtruck/build/DerivedData/Build/Products/Debug-iphonesimulator/FoodTruckKit.o");
+    if !path.exists() {
+        return;
+    }
     let bytes = std::fs::read(path).expect("read file");
     let mut obj = InputObject::parse(FileId(0), "FoodTruckKit.o", bytes).expect("parse");
 
