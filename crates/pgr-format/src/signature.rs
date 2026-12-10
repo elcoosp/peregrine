@@ -146,9 +146,9 @@ pub struct CodeDirectory {
     pub version: u32,
     /// `CS_*` flags (adhoc, linker-signed, ...).
     pub flags: u32,
-    /// Offset of the code-slot hash array, counted in 4-byte units.
+    /// Byte offset of the code-slot hash array from the directory start.
     pub hash_offset: u32,
-    /// Offset of the identifier string, counted in 4-byte units.
+    /// Byte offset of the identifier string from the directory start.
     pub ident_offset: u32,
     /// Number of special slots preceding the code slots (negative indices).
     pub n_special_slots: u32,
@@ -250,12 +250,14 @@ impl CodeDirectory {
         })
     }
 
-    /// The identifier string (NUL-terminated at `ident_offset * 4`).
+    /// The identifier string (NUL-terminated at `ident_offset`, a byte
+    /// offset in v0x20400 directories — the ld64/clang convention
+    /// `codesign` enforces).
     ///
     /// # Errors
     /// [`FormatError`] when the input structure is malformed or truncated.
     pub fn identifier<'a>(&self, blob: &'a [u8]) -> Result<&'a [u8], FormatError> {
-        let start = self.ident_offset as usize * 4;
+        let start = self.ident_offset as usize;
         if start == 0 || start >= blob.len() {
             return Err(FormatError::Invalid {
                 offset: start,
@@ -270,12 +272,12 @@ impl CodeDirectory {
     }
 
     /// The code-slot hash slice: `n_code_slots * hash_size` bytes at
-    /// `hash_offset * 4`, bounded by the blob.
+    /// `hash_offset` (bytes), bounded by the blob.
     ///
     /// # Errors
     /// [`FormatError`] when the input structure is malformed or truncated.
     pub fn code_hashes<'a>(&self, blob: &'a [u8]) -> Result<&'a [u8], FormatError> {
-        let start = self.hash_offset as usize * 4;
+        let start = self.hash_offset as usize;
         let len = self
             .n_code_slots
             .checked_mul(u32::from(self.hash_size))
@@ -305,7 +307,7 @@ impl CodeDirectory {
         if index == 0 || index > self.n_special_slots {
             return None;
         }
-        let end = self.hash_offset as usize * 4;
+        let end = self.hash_offset as usize;
         let size = self.hash_size as usize;
         let start = end.checked_sub(index as usize * size)?;
         let stop = end.checked_sub((index - 1) as usize * size)?;
@@ -339,9 +341,9 @@ mod tests {
         cd.extend_from_slice(&be32(dir_len as u32));
         cd.extend_from_slice(&be32(CS_CODEDIRECTORY_VERSION_EXECSEG));
         cd.extend_from_slice(&be32(CS_ADHOC));
-        let hash_off = (88 + ident_padded) / 4;
+        let hash_off = 88 + ident_padded;
         cd.extend_from_slice(&be32(hash_off as u32));
-        cd.extend_from_slice(&be32(22)); // ident_offset = 88 / 4
+        cd.extend_from_slice(&be32(88)); // ident_offset (bytes)
         cd.extend_from_slice(&be32(0)); // n_special_slots
         cd.extend_from_slice(&be32(nblocks as u32));
         cd.extend_from_slice(&be32(code_limit));
@@ -410,9 +412,9 @@ mod tests {
         cd_bytes.extend_from_slice(&be32(dir_len as u32));
         cd_bytes.extend_from_slice(&be32(CS_CODEDIRECTORY_VERSION_EXECSEG));
         cd_bytes.extend_from_slice(&be32(0));
-        let hash_off = (88 + ident_padded + special.len()) / 4;
-        cd_bytes.extend_from_slice(&be32(hash_off as u32)); // hashOffset
-        cd_bytes.extend_from_slice(&be32(22)); // identOffset
+        let hash_off = 88 + ident_padded + special.len();
+        cd_bytes.extend_from_slice(&be32(hash_off as u32)); // hashOffset (bytes)
+        cd_bytes.extend_from_slice(&be32(88)); // identOffset (bytes)
         cd_bytes.extend_from_slice(&be32(2)); // nSpecialSlots
         cd_bytes.extend_from_slice(&be32(2)); // nCodeSlots
         cd_bytes.extend_from_slice(&be32(8192));

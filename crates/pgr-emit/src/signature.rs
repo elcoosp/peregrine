@@ -119,8 +119,8 @@ pub fn build_superblob(
     cd.extend_from_slice(&be32(dir_len as u32));
     cd.extend_from_slice(&be32(CS_CODEDIRECTORY_VERSION_EXECSEG));
     cd.extend_from_slice(&be32(CS_ADHOC));
-    cd.extend_from_slice(&be32(((88 + ident_padded) / 4) as u32)); // hashOffset
-    cd.extend_from_slice(&be32(22)); // identOffset = 88 / 4
+    cd.extend_from_slice(&be32((88 + ident_padded) as u32)); // hashOffset (bytes, v0x20400)
+    cd.extend_from_slice(&be32(88)); // identOffset (bytes)
     cd.extend_from_slice(&be32(0)); // nSpecialSlots (ad-hoc)
     cd.extend_from_slice(&be32(nslots as u32));
     cd.extend_from_slice(&be32(code_limit as u32));
