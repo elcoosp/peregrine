@@ -11,7 +11,7 @@
 //! projecting the same generated corpus the same way, the labels the
 //! two ledgers carry identical.
 
-/// The corpus rig ([`xtask::corpus`]) — the A1 corpus gate's record and
+/// The corpus rig ([`crate::corpus`]) — the A1 corpus gate's record and
 /// replay machinery: `corpus record` turns a real `xcodebuild` build of
 /// the pinned Food Truck sample into a replayable linker-invocation
 /// corpus, `corpus replay` walks it through `pgr` or `ld`.

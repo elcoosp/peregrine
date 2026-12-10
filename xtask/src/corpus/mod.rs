@@ -18,11 +18,11 @@
 //!
 //! | Piece | Role |
 //! |---|---|
-//! | [`snapshot`] | the schema (`link-*.json`: argv, cwd, env, the copied transient inputs), the capture, the materialization the replay reads through |
-//! | [`shim`] | the `LD=` / `-fuse-ld=` interception script and its xtask-side recorder |
-//! | [`record`] | the Apple-rig command: clone the pinned sample, build through the shim |
-//! | [`replay`] | the walk: every snapshot rebuilt and run through `pgr` or `ld`, the codesign gate on the rig |
-//! | [`json`] | the schema's minimal strict JSON — no dependencies, the writer deterministic |
+//! | [`crate::corpus::snapshot`] | the schema (`link-*.json`: argv, cwd, env, the copied transient inputs), the capture, the materialization the replay reads through |
+//! | [`crate::corpus::shim`] | the `LD=` / `-fuse-ld=` interception script and its xtask-side recorder |
+//! | [`crate::corpus::record`] | the Apple-rig command: clone the pinned sample, build through the shim |
+//! | [`crate::corpus::replay`] | the walk: every snapshot rebuilt and run through `pgr` or `ld`, the codesign gate on the rig |
+//! | [`crate::corpus::json`] | the schema's minimal strict JSON — no dependencies, the writer deterministic |
 //!
 //! What the rig deliberately is not: a build system, a CI gate on this
 //! repo's own tests, or a pgr-flag shim. It records what the Apple
