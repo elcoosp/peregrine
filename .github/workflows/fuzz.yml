@@ -38,6 +38,9 @@ jobs:
           workspaces: |
             . -> target
             fuzz -> fuzz/target
+      - name: Install musl-tools (libfuzzer-sys needs a musl C++ compiler)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools g++
       - name: Install cargo-fuzz
         uses: taiki-e/install-action@v2
         with:
@@ -54,6 +57,10 @@ jobs:
       - name: Run (${{ matrix.target }}, 120 s)
         env:
           RUSTFLAGS: "-C target-feature=-crt-static"
+          # Ubuntu's musl-tools ships x86_64-linux-musl-gcc but no g++;
+          # point cc-rs at the host g++ for the libFuzzer C++ sources.
+          CXX_x86_64_unknown_linux_musl: g++
+          CC_x86_64_unknown_linux_musl: x86_64-linux-musl-gcc
         run: |
           cargo +nightly fuzz run ${{ matrix.target }} \
             -- -max_total_time=120 -rss_limit_mb=4096
