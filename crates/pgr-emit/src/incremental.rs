@@ -1155,7 +1155,7 @@ impl LinkRecord {
         let version = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
         let payload_len = u64::from_le_bytes(bytes[12..20].try_into().ok()?);
         let payload_len = usize::try_from(payload_len).ok()?;
-        if bytes.len() != HEADER_LEN + payload_len {
+        if bytes.len() != HEADER_LEN.checked_add(payload_len)? {
             return None;
         }
         let payload = &bytes[HEADER_LEN..];
