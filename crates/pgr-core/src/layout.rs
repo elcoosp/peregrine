@@ -5536,9 +5536,7 @@ fn build_bucket_pieces(
                         synth: None,
                     });
                 }
-            } else if section_piece_count == 0
-                && !has_non_dead_atoms
-                && !in_sect.relocs.is_empty()
+            } else if section_piece_count == 0 && !has_non_dead_atoms && !in_sect.relocs.is_empty()
             {
                 // Section has no non-dead atoms at all (empty or fully dead-stripped)
                 // but carries relocations: emit a whole-section piece so those
