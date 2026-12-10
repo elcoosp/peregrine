@@ -27,6 +27,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
+        with:
+          # cargo-fuzz builds `--target x86_64-unknown-linux-musl` with
+          # `-Zsanitizer=address`, which rebuilds std from source: it needs
+          # the musl target installed and the rust-src component present.
+          components: rust-src
+          targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |

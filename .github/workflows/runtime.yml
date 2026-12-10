@@ -5,7 +5,8 @@ name: Runtime validation
 # dyld load, in CI)". This job links with `pgr` on a macOS runner, then runs
 # and validates the produced images. It is plumbing: it executes on macOS
 # runners when available (the P0 rig / hosted macos-14 aarch64) and is
-# skipped with a clear marker elsewhere.
+# skipped with a clear marker elsewhere. (The hosted macos-14 pool was
+# retired by GitHub; macos-latest is the aarch64 pool now.)
 on:
   workflow_dispatch:
   schedule:
@@ -24,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14] # GitHub's aarch64 macOS runner pool
+        os: [macos-latest] # GitHub's aarch64 macOS runner pool (macos-14 is retired)
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -41,7 +42,7 @@ jobs:
         run: |
           target/release/pgr -o hello \
             link-inputs/hello_main.o \
-            -l greet -L link-inputs \
+            link-inputs/greet.o \
             -platform_version macos 12.0 14.0
       - name: Run the produced binary
         run: ./hello

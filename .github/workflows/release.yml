@@ -27,7 +27,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build release binaries
         run: cargo build --release --locked --workspace
-      - name: Smoke: verify a built fixture with pgr-verify
+      - name: "Smoke: verify a built fixture with pgr-verify"
         run: |
           cargo test --release --locked -p pgr-verify --test verify_integration
           ./target/release/pgr --version
