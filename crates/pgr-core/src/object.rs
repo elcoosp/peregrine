@@ -1216,19 +1216,25 @@ impl InputObject {
                 // Get the symbol value via the direct sym index (avoids
                 // ambiguous StringId lookup when the object carries
                 // duplicate symbol names — M34 compact-unwind resolution).
-                if let RelocTarget::Extern(_) = reloc.target {
-                    if let Some(sym_idx) = reloc.sym_idx {
-                        if let Some(sym) = symbols.get(sym_idx) {
-                            // ARM64_RELOC_UNSIGNED: value + addend (addend from section data)
-                            let resolved = sym.value.wrapping_add(reloc.addend as u64);
-                            // Update the field in the entry
-                            if entry_idx < compact_unwind.len() {
-                                let field = field_accessor(&mut compact_unwind[entry_idx]);
-                                *field = resolved;
-                            }
-                            // Only the first matching relocation applies (should be at most one per field)
-                            break;
+                // Static functions resolve as Local targets carrying the
+                // same symtab index; skipping them leaves the parsed zero
+                // field and collapses every static function's row.
+                let sym_idx = match reloc.target {
+                    RelocTarget::Extern(_) => reloc.sym_idx,
+                    RelocTarget::Local(idx) => Some(idx),
+                    RelocTarget::Section(_) => None,
+                };
+                if let Some(sym_idx) = sym_idx {
+                    if let Some(sym) = symbols.get(sym_idx) {
+                        // ARM64_RELOC_UNSIGNED: value + addend (addend from section data)
+                        let resolved = sym.value.wrapping_add(reloc.addend as u64);
+                        // Update the field in the entry
+                        if entry_idx < compact_unwind.len() {
+                            let field = field_accessor(&mut compact_unwind[entry_idx]);
+                            *field = resolved;
                         }
+                        // Only the first matching relocation applies (should be at most one per field)
+                        break;
                     }
                 }
             }
