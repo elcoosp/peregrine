@@ -35,12 +35,16 @@ jobs:
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
         with:
+          # Bumped when the fuzz toolchain/link setup changes: artifacts
+          # cached from the pre-musl-tools runs poison the libFuzzer link.
+          shared-key: fuzz-musl-v2
           workspaces: |
             . -> target
             fuzz -> fuzz/target
       - name: Install musl-tools (libfuzzer-sys needs a musl C++ compiler)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools g++
+          sudo ln -sf "$(gcc -print-file-name=libgcc_s.so.1)" /usr/lib/x86_64-linux-musl/libgcc_s.so.1
       - name: Install cargo-fuzz
         uses: taiki-e/install-action@v2
         with:
