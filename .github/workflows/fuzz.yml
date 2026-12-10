@@ -66,6 +66,10 @@ jobs:
           CXX_x86_64_unknown_linux_musl: g++
           CC_x86_64_unknown_linux_musl: x86_64-linux-musl-gcc
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: x86_64-linux-musl-gcc
+          # Ubuntu g++ defaults to _FORTIFY_SOURCE, turning libFuzzer's
+          # memcpy calls into __memcpy_chk@@GLIBC references that cannot
+          # link into the musl binary. Compile them plain.
+          CXXFLAGS: "-U_FORTIFY_SOURCE"
         run: |
           cargo +nightly fuzz run ${{ matrix.target }} \
             -- -max_total_time=120 -rss_limit_mb=4096
