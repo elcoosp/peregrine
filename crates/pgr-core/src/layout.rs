@@ -5578,22 +5578,26 @@ fn objc_stub_template() -> Vec<u8> {
 
 /// The `adrp` word offset inside [`availability_template`] (the GOT
 /// slot page load); Pass B patches it against the slot address.
-const AVAIL_ADRP_OFFSET: u32 = 28;
+const AVAIL_ADRP_OFFSET: u32 = 32;
 /// The `ldr x16` word offset inside [`availability_template`]; Pass B
 /// patches its scaled imm12 against the slot address.
-const AVAIL_LDR_OFFSET: u32 = 32;
+const AVAIL_LDR_OFFSET: u32 = 36;
 
 /// The synthesized `___isPlatformVersionAtLeast(platform, major,
-/// minor, patch)` body (116 bytes, arm64), the ld64 helper shape:
+/// minor, patch)` body (124 bytes, arm64), the ld64 helper shape:
 /// pack `{platform, major<<16 | minor<<8 | patch}` on the stack and
 /// call `__availability_version_check(1, sp)` through its GOT slot;
 /// a null slot (the weak bind missed on a pre-check OS) falls back to
 /// comparing the request against the embedded deployment target
 /// packed in `minos` — true exactly when the request does not exceed
 /// it, which the running OS (≥ the deployment target) must satisfy.
-/// Every word except the two GOT words at [`AVAIL_ADRP_OFFSET`] /
-/// [`AVAIL_LDR_OFFSET`] is position-independent (intra-piece branches
-/// carry their final immediates); Pass B patches the GOT pair.
+/// The `blr x16` overwrites the link register, so LR is spilled to the
+/// free upper half of the 16-byte stack slot before the call and
+/// restored after; without the spill the helper returns into its own
+/// tail and spins. Every word except the two GOT words at
+/// [`AVAIL_ADRP_OFFSET`] / [`AVAIL_LDR_OFFSET`] is position-independent
+/// (intra-piece branches carry their final immediates); Pass B patches
+/// the GOT pair.
 fn availability_template(minos: u32) -> Vec<u8> {
     // AArch64 condition codes (the `b.lt`/`b.gt` arms).
     const COND_LT: u32 = 0xB;
@@ -5606,38 +5610,40 @@ fn availability_template(minos: u32) -> Vec<u8> {
     let movz_w8 = |imm: u32| 0x5280_0000u32 | ((imm & 0xFFFF) << 5) | 8;
     let cmp_w = |rn: u32| 0x6B00_001Fu32 | (8 << 16) | (rn << 5);
     // Word layout (byte offsets in parentheses): the branch targets
-    // true=96, false=104, done=108 — the encoders above take word
-    // indexes (24, 26, 27).
-    let words: [u32; 29] = [
+    // true=104, false=112, done=116 — the encoders above take word
+    // indexes (26, 28, 29).
+    let words: [u32; 31] = [
         0xD100_43FF,                  // 0  sub sp, sp, #16
         0x5310_3C28,                  // 4  lsl w8, w1, #16
         0x3318_1C48,                  // 8  bfi w8, w2, #8, #8
         0x3300_1C68,                  // 12 bfxil w8, w3, #0, #8
         0x2900_23E0,                  // 16 stp w0, w8, [sp]
-        0x9100_03E1,                  // 20 mov x1, sp
-        0x5280_0020,                  // 24 mov w0, #1
-        0x9000_0010,                  // 28 adrp x16, <got@page> (Pass B)
-        0xF940_0210,                  // 32 ldr x16, [x16, #<got@pageoff>] (Pass B)
-        0xB400_0070,                  // 36 cbz x16, fallback (word 12)
-        0xD63F_0200,                  // 40 blr x16
-        b(11, 27),                    // 44 b done
-        movz_w8(minos >> 16),         // 48 fallback: mov w8, #major
-        cmp_w(1),                     // 52 cmp w1, w8
-        bcond(14, 24, COND_LT),       // 56 b.lt true
-        bcond(15, 26, COND_GT),       // 60 b.gt false
-        movz_w8((minos >> 8) & 0xFF), // 64 mov w8, #minor
-        cmp_w(2),                     // 68 cmp w2, w8
-        bcond(18, 24, COND_LT),       // 72 b.lt true
-        bcond(19, 26, COND_GT),       // 76 b.gt false
-        movz_w8(minos & 0xFF),        // 80 mov w8, #patch
-        cmp_w(3),                     // 84 cmp w3, w8
-        0x1A9F_C7E0,                  // 88 cset w0, le
-        b(23, 27),                    // 92 b done
-        0x5280_0020,                  // 96 true: mov w0, #1
-        b(25, 27),                    // 100 b done
-        0x5280_0000,                  // 104 false: mov w0, #0
-        0x9100_43FF,                  // 108 done: add sp, sp, #16
-        0xD65F_03C0,                  // 112 ret
+        0xF900_07FE,                  // 20 str x30, [sp, #8] (spill LR: blr clobbers it)
+        0x9100_03E1,                  // 24 mov x1, sp
+        0x5280_0020,                  // 28 mov w0, #1
+        0x9000_0010,                  // 32 adrp x16, <got@page> (Pass B)
+        0xF940_0210,                  // 36 ldr x16, [x16, #<got@pageoff>] (Pass B)
+        0xB400_0090,                  // 40 cbz x16, fallback (word 14)
+        0xD63F_0200,                  // 44 blr x16
+        0xF940_07FE,                  // 48 ldr x30, [sp, #8] (restore LR)
+        b(13, 29),                    // 52 b done
+        movz_w8(minos >> 16),         // 56 fallback: mov w8, #major
+        cmp_w(1),                     // 60 cmp w1, w8
+        bcond(16, 26, COND_LT),       // 64 b.lt true
+        bcond(17, 28, COND_GT),       // 68 b.gt false
+        movz_w8((minos >> 8) & 0xFF), // 72 mov w8, #minor
+        cmp_w(2),                     // 76 cmp w2, w8
+        bcond(20, 26, COND_LT),       // 80 b.lt true
+        bcond(21, 28, COND_GT),       // 84 b.gt false
+        movz_w8(minos & 0xFF),        // 88 mov w8, #patch
+        cmp_w(3),                     // 92 cmp w3, w8
+        0x1A9F_C7E0,                  // 96 cset w0, le
+        b(25, 29),                    // 100 b done
+        0x5280_0020,                  // 104 true: mov w0, #1
+        b(27, 29),                    // 108 b done
+        0x5280_0000,                  // 112 false: mov w0, #0
+        0x9100_43FF,                  // 116 done: add sp, sp, #16
+        0xD65F_03C0,                  // 120 ret
     ];
     let mut bytes = Vec::with_capacity(words.len() * 4);
     for w in words {
@@ -9519,26 +9525,28 @@ mod tests {
                 .collect()
         };
         let got = words(&availability_template(0x001A_0400));
-        assert_eq!(got.len(), 29);
+        assert_eq!(got.len(), 31);
         assert_eq!(got[0], 0xD100_43FF); // sub sp, sp, #16
         assert_eq!(got[1], 0x5310_3C28); // lsl w8, w1, #16
         assert_eq!(got[2], 0x3318_1C48); // bfi w8, w2, #8, #8
         assert_eq!(got[3], 0x3300_1C68); // bfxil w8, w3, #0, #8
         assert_eq!(got[4], 0x2900_23E0); // stp w0, w8, [sp]
-        assert_eq!(got[7], 0x9000_0010); // adrp x16 (Pass B patches)
-        assert_eq!(got[8], 0xF940_0210); // ldr x16 (Pass B patches)
-        assert_eq!(got[9], 0xB400_0070); // cbz x16, fallback
-        assert_eq!(got[10], 0xD63F_0200); // blr x16
-        assert_eq!(got[12], 0x5280_0348); // mov w8, #26 (major)
-        assert_eq!(got[16], 0x5280_0088); // mov w8, #4 (minor)
-        assert_eq!(got[20], 0x5280_0008); // mov w8, #0 (patch)
-        assert_eq!(got[22], 0x1A9F_C7E0); // cset w0, le
-        assert_eq!(got[28], 0xD65F_03C0); // ret
+        assert_eq!(got[5], 0xF900_07FE); // str x30, [sp, #8] (spill LR)
+        assert_eq!(got[8], 0x9000_0010); // adrp x16 (Pass B patches)
+        assert_eq!(got[9], 0xF940_0210); // ldr x16 (Pass B patches)
+        assert_eq!(got[10], 0xB400_0090); // cbz x16, fallback
+        assert_eq!(got[11], 0xD63F_0200); // blr x16
+        assert_eq!(got[12], 0xF940_07FE); // ldr x30, [sp, #8] (restore LR)
+        assert_eq!(got[14], 0x5280_0348); // mov w8, #26 (major)
+        assert_eq!(got[18], 0x5280_0088); // mov w8, #4 (minor)
+        assert_eq!(got[22], 0x5280_0008); // mov w8, #0 (patch)
+        assert_eq!(got[24], 0x1A9F_C7E0); // cset w0, le
+        assert_eq!(got[30], 0xD65F_03C0); // ret
         // A different embedding target moves only the three movz
         // immediates (major 12, minor 0, patch 0 for 12.0.0).
         let old = words(&availability_template(0x000C_0000));
-        assert_eq!(old[12], 0x5280_0188);
-        assert_eq!(old[16], 0x5280_0008);
+        assert_eq!(old[14], 0x5280_0188);
+        assert_eq!(old[18], 0x5280_0008);
         assert_eq!(old[4], got[4]);
     }
 }
