@@ -1938,12 +1938,13 @@ fn scan_needs(
                         }
                     }
                 }
-                // Typeref TypeMetadata symbolic references indirect
-                // through a GOT cell for the metadata (ld64's shape: the
-                // runtime resolver dereferences the pointed-to slot).
-                // The anchor is the `_symbolic` stab label; plan the
-                // minuend's GOT slot here, whatever the anchor's target
-                // kind (extern or per-object local stab copy).
+                // Typeref TypeMetadata symbolic references name the
+                // metadata record directly (ld64's shape: every tag-01
+                // typeref entry's displacement lands on the `Mn`
+                // record itself, never on a GOT cell). The anchor is
+                // the `_symbolic` stab label; skip the generic anchor
+                // handling below — the pair resolves both members at
+                // patch time.
                 if in_sect.name == "__swift5_typeref"
                     && let RelocKind::Subtractor { .. } = r.kind
                 {
@@ -1990,7 +1991,12 @@ fn scan_needs(
                         RelocKind::GotLoadPage21 { .. }
                         | RelocKind::GotLoadPageOff12 { .. }
                         | RelocKind::GotRipRel32 { .. }
-                        | RelocKind::PointerToGot => needs.push_got(id),
+                        | RelocKind::PointerToGot
+                        // The 4-byte PC-relative POINTER_TO_GOT (Swift
+                        // indirect typeref) always indirects through its
+                        // GOT cell — a rebase cell for in-image targets
+                        // — never resolves directly at the record.
+                        | RelocKind::Rel32 => needs.push_got(id),
                         // M10 rung 5 slice 3: the pairing names the
                         // subtrahend in `target` and the minuend inside the
                         // kind — an external minuend is the same
@@ -7339,30 +7345,31 @@ fn resolve_reloc(
             });
         }
         RelocKind::Rel32 => {
-            // The 4-byte relative pointer (Swift typeref): an in-image
-            // target resolves directly; an external target rides the
-            // GOT cell `scan_needs` planned. Either way the field stores
-            // `target - slot` and no dyld fixup rides it.
-            let target =
-                if let Some(v) = lookup_opt(obj, r.target, 0, space)? {
-                    v
-                } else {
-                    let RelocTarget::Extern(id) = r.target else {
-                        return Err(LinkError::Internal {
-                            message: "relative pointer without an external target".into(),
-                        });
-                    };
+            // The 4-byte PC-relative POINTER_TO_GOT (Swift indirect
+            // typeref): the field always names the GOT cell
+            // `scan_needs` planned — a rebase cell for in-image
+            // targets, a bind cell for externals — never the record
+            // itself. The runtime dereferences the cell, so naming
+            // the record loads the record header as a pointer and
+            // faults. The field stores `cell - slot` and no dyld
+            // fixup rides it (the cell carries the rebase/bind).
+            let target = match r.target {
+                RelocTarget::Extern(id) => {
                     space.got_slot_addr.get(&id.0).copied().ok_or_else(|| {
                         LinkError::Unsupported {
                             file: obj.name.clone(),
                             message: format!(
-                                "relative pointer to external symbol \"{}\" has no GOT cell \
+                                "relative pointer to symbol \"{}\" has no GOT cell \
                                  (scan/synthesis mismatch)",
                                 space.interner.name(id)
                             ),
                         }
                     })?
-                };
+                }
+                _ => lookup_opt(obj, r.target, 0, space)?.ok_or_else(|| LinkError::Internal {
+                    message: "relative pointer without a resolvable target".into(),
+                })?,
+            };
             let value = (target as i64)
                 .checked_sub(slot_v as i64)
                 .ok_or(LinkError::Layout {
@@ -7473,36 +7480,11 @@ fn resolve_reloc(
         }
         RelocKind::Subtractor { minuend } => {
             // Typeref TypeMetadata symbolic references (`_symbolic`
-            // anchor): the field names the metadata's GOT cell, which
-            // scan_needs planned — the runtime resolver dereferences
-            // the cell to reach the metadata record.
-            let symbolic_got = in_sect.name == "__swift5_typeref"
-                && match r.target {
-                    RelocTarget::Extern(aid) => space.interner.name(aid).starts_with("_symbolic"),
-                    RelocTarget::Local(sym_idx) => obj
-                        .symbols
-                        .get(sym_idx)
-                        .is_some_and(|s| space.interner.name(s.name).starts_with("_symbolic")),
-                    RelocTarget::Section(_) => false,
-                };
-            let minuend_v = if symbolic_got {
-                match minuend {
-                    RelocTarget::Extern(mid) => {
-                        space.got_slot_addr.get(&mid.0).copied().ok_or_else(|| {
-                            LinkError::Internal {
-                                message: format!(
-                                    "typeref symbolic reference to \"{}\" has no GOT slot \
-                                 (scan/synthesis mismatch)",
-                                    space.interner.name(mid)
-                                ),
-                            }
-                        })?
-                    }
-                    _ => lookup(obj, minuend, 0, space)?,
-                }
-            } else {
-                lookup(obj, minuend, 0, space)?
-            };
+            // anchor) name the metadata record directly: in ld64
+            // output every tag-01 typeref displacement lands on the
+            // `Mn` record itself. Resolve the minuend directly, as
+            // for every other subtractor pair.
+            let minuend_v = lookup(obj, minuend, 0, space)?;
             let subtrahend_v = lookup_anchor(obj, r.target, space)?;
             let at = in_sect.data.start as usize + r.offset as usize;
             // The pair's width is the pair member's (the arm64 pairs are

@@ -1558,11 +1558,12 @@ impl InputObject {
             }
             ARM64_RELOC_POINTER_TO_GOT => {
                 let target = self.reloc_target(r, &fail)?;
-                // The 4-byte PC-relative shape is Swift's relative
-                // pointer (the `__swift5_typeref` references): ld64
-                // resolves it at link time to `target - slot` and
-                // writes no dyld fixup — the slot-needing GOT pointer
-                // is the 8-byte non-PC-relative shape.
+                // The 4-byte PC-relative shape is Swift's indirect
+                // reference (the `__swift5_typeref` 0x02 entries): it
+                // still names a GOT cell — a rebase cell when the
+                // target is in-image — which the runtime
+                // dereferences; only the field width differs from the
+                // 8-byte shape.
                 let kind = if r.length_log2() == 2 && r.pcrel() {
                     RelocKind::Rel32
                 } else {
