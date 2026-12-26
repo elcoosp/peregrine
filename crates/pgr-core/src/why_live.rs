@@ -273,6 +273,7 @@ impl LiveRootKind {
             Self::InitSection => "init_section",
             Self::TermSection => "term_section",
             Self::NoDeadStripSection => "no_dead_strip_section",
+            Self::LtoCarrier => "lto_carrier",
             Self::UnwindAnchor => "unwind_anchor",
         }
     }
@@ -290,6 +291,7 @@ impl LiveRootKind {
             Self::InitSection => "an initializer-pointer section (__mod_init_func)",
             Self::TermSection => "a termination-pointer section (-no_dead_strip_inits_and_terms)",
             Self::NoDeadStripSection => "a no_dead_strip section",
+            Self::LtoCarrier => "an LTO pass-through carrier (__LLVM,__bitcode)",
             Self::UnwindAnchor => "the compact-unwind table (personality/LSDA)",
         }
     }
