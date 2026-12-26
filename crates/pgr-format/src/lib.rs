@@ -19,6 +19,7 @@
 //!   `object::macho` in `tests/constants_crosscheck.rs`.
 
 pub mod archive;
+pub mod bitcode;
 pub mod commands;
 pub mod consts;
 pub mod cursor;
@@ -40,6 +41,7 @@ pub mod unwind;
 pub use dyld_info::{BindEntry, BindOrdinal, DyldInfoCommand, RebaseEntry};
 
 pub use archive::{Archive, ArchiveIndexEntry, ArchiveMember, is_archive, parse_archive};
+pub use bitcode::{BITCODE_MAGIC, BITCODE_WRAPPER_MAGIC, is_llvm_bitcode};
 pub use commands::{
     BuildToolVersion, BuildVersionCommand, DataInCodeEntry, DylibCommand, DylinkerCommand,
     EntryPointCommand, LinkeditDataCommand, SourceVersionCommand, UuidCommand, read_data_in_code,
