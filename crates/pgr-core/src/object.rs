@@ -443,6 +443,55 @@ impl InputObject {
         }
     }
 
+    /// Builds the LTO pass-through carrier (M5 row, the "LTO object
+    /// pass-through" noun; the scope line: "bitcode/LTO object lowering
+    /// (pass-through only)" — TDD §49). A bitcode input is not a Mach-O
+    /// object — the parse has nothing to read, the resolve nothing to
+    /// bind — so it rides the link as a whole-file carrier: one
+    /// `__LLVM,__bitcode` section owning the file's exact bytes, no
+    /// symbols, no relocations. ld64's pass-through face (the
+    /// bitcode-build-flow embedding, `ld(1)`'s `__LLVM,__bundle`
+    /// wording): the arch is decided when the bitcode is lowered, never
+    /// when the bytes ride, so the carrier is family-agnostic by
+    /// construction. The dead-strip sweep roots the carrier section by
+    /// name (`deadstrip::compute`) — the bytes are an identity
+    /// obligation, never GC material. The section alignment is the
+    /// bitstream's 4-byte word (an assumption the verifier's `Lto`
+    /// family does not gate on; the bytes' content is the consumer's
+    /// business).
+    #[must_use]
+    pub(crate) fn pass_through_carrier(file: FileId, name: &str, bytes: Vec<u8>) -> Self {
+        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        Self {
+            file,
+            name: name.to_string(),
+            bytes,
+            sections: vec![InputSection {
+                name: String::from("__bitcode"),
+                segment: String::from("__LLVM"),
+                flags: pgr_format::consts::S_REGULAR,
+                align_log2: 2,
+                addr: 0,
+                data: 0..size,
+                size,
+                zerofill: false,
+                raw_relocs: Vec::new(),
+                relocs: Vec::new(),
+            }],
+            symbols: Vec::new(),
+            symbol_names: Vec::new(),
+            from_archive: false,
+            archive_name: String::new(),
+            subsections_via_symbols: false,
+            linker_options: Vec::new(),
+            atoms: Vec::new(),
+            data_in_code: Vec::new(),
+            compact_unwind: Vec::new(),
+            compact_unwind_deferred: false,
+            stabs: Vec::new(),
+        }
+    }
+
     /// Parses one relocatable object.
     ///
     /// # Errors
