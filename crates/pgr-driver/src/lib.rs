@@ -357,11 +357,15 @@ pub enum DriverError {
         /// The rendered refusal (issue list + miette help text).
         detail: String,
     },
-    /// An input is an LLVM bitcode object (LTO): the M6 scope detects it
-    /// and diagnoses clearly instead of failing deep in the Mach-O parser.
+    /// An input is an LLVM bitcode object (LTO) on a final output: the
+    /// M6 detection diagnosing clearly still stands — the M5 row's
+    /// pass-through carrier rides only the relocatable output's face
+    /// (the lowering is the plan's non-goal, TDD §49), so an
+    /// executable/dylib/bundle link still refuses with the fix named.
     #[error(
-        "{path}: LLVM bitcode object (LTO) is not supported by this linker; \
-         rebuild with -fno-lto or link the LTO backend's output instead"
+        "{path}: LLVM bitcode object (LTO) is not supported on a final output; \
+         the pass-through carrier rides -r (link -r to carry the bytes), \
+         rebuild with -fno-lto, or link the LTO backend's output instead"
     )]
     LtoObject {
         /// The bitcode input path.
@@ -3114,9 +3118,18 @@ fn map_input(
         );
     }
     if is_llvm_bitcode(&probe) {
-        return Err(DriverError::LtoObject {
+        // M5 row, the pass-through face: the carrier never defers (its
+        // bytes ride whole — there is no parse to schedule), so the
+        // probe's bitcode branch eager-reads and lets `map_input_bytes`
+        // decide by output kind (the `-r` carrier beside the final
+        // image's refusal).
+        let bytes = std::fs::read(path).map_err(|source| DriverError::Io {
             path: path.to_string(),
-        });
+            source,
+        })?;
+        return map_input_bytes(
+            path, opts_index, opts, cache, inputs, archives, dylibs, bytes,
+        );
     }
     if pgr_format::is_universal(&probe) {
         // M70: a universal container keeps the eager read — the family
@@ -3217,9 +3230,23 @@ fn map_input_bytes(
             source: pgr_format::FormatError::Malformed { what: what.into() },
         });
     }
-    // M6 LTO pass-through scope: bitcode objects are detected up front and
-    // diagnosed (the roadmap's LTO backend integration is a later item).
-    if is_llvm_bitcode(&bytes) {
+    // M5 row, the LTO object pass-through noun (TDD §12's M5 row; the
+    // scope line: "bitcode/LTO object lowering (pass-through only)" — TDD
+    // §49): a bitcode input rides the relocatable output as the
+    // whole-file carrier (`__LLVM,__bitcode`, the bytes verbatim — the
+    // lowering is the non-goal, so the carrier is a byte window). Every
+    // other output kind keeps the M6 refusal: final images execute
+    // bitcode only through the LTO backend, still roadmap (the README's
+    // "Still on the roadmap" row).
+    if pgr_format::is_llvm_bitcode(&bytes) {
+        if opts.config.filetype == pgr_core::layout::OutputType::Relocatable {
+            let i = opts_index.unwrap_or(usize::MAX);
+            inputs.push(LinkInput {
+                name: format!("{path} (input {i})"),
+                bytes,
+            });
+            return Ok(());
+        }
         return Err(DriverError::LtoObject {
             path: path.to_string(),
         });
