@@ -65,6 +65,7 @@ pub mod dynamic;
 pub mod export_trie;
 pub mod init_offsets;
 pub mod literal;
+pub mod lto;
 pub mod misc;
 pub mod mod_term;
 pub mod module_table;
@@ -245,6 +246,16 @@ pub enum Code {
     /// of how the section was produced (the M115/M131 read-side-backstop
     /// shape).
     ModTerm,
+    /// The LTO pass-through carrier is malformed (M5 row): a
+    /// `__LLVM,__bitcode` section the relocatable output carries (the
+    /// input bitcode's bytes, verbatim — the "LTO object pass-through"
+    /// noun, the scope line "bitcode/LTO object lowering (pass-through
+    /// only)") does not carry a LLVM bitcode container's magic — the
+    /// prefix the carried bytes' consumers (`llvm-dis`, the LTO backend,
+    /// the bundle reader) key on. The read-side backstop the producer's
+    /// carrier builder admits, regardless of how the section was
+    /// produced (the M115/M118/M119 read-side-backstop shape).
+    LtoBitcode,
     /// Suspicious but non-fatal condition.
     Suspicious,
     /// A consumer-side check's own code (M67): the token a
@@ -261,7 +272,7 @@ impl Code {
     /// tooling can enumerate the surface the way `Check::ALL` enumerates
     /// the families). A consumer-side check's own tokens ride
     /// [`Code::Custom`] outside this table.
-    pub const ALL: [Code; 29] = [
+    pub const ALL: [Code; 30] = [
         Code::HeaderInvalid,
         Code::LoadCommandMalformed,
         Code::SegmentContract,
@@ -290,6 +301,7 @@ impl Code {
         Code::DebugMap,
         Code::Literal,
         Code::ModTerm,
+        Code::LtoBitcode,
         Code::Suspicious,
     ];
 
@@ -325,6 +337,7 @@ impl Code {
             Code::DebugMap => "debug_map",
             Code::Literal => "literal",
             Code::ModTerm => "mod_term",
+            Code::LtoBitcode => "lto_bitcode",
             Code::Suspicious => "suspicious",
             Code::Custom(token) => token,
         }
