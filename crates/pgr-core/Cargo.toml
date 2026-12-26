@@ -742,6 +742,15 @@ harness = false
 name = "dtrace"
 harness = false
 
+# M5 row — the LTO object pass-through bench: the reloc link's cost
+# across the carrier — the plain corpus beside a corpus carrying real
+# bitcode inputs (the whole-file `__LLVM,__bitcode` carrier rides the
+# parse with no parse work of its own; the honest expectation is
+# parity-plus-copy), over the same 32-object reloc corpus.
+[[bench]]
+name = "lto_passthrough"
+harness = false
+
 # M119 — the dylib module-policy decision (`-single_module`/
 # `-multi_module`): the shape-parity gate — the default `-multi_module`
 # plans no `LC_DYSYMTAB` module table (the legacy zero-module table
