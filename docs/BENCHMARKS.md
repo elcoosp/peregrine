@@ -1345,3 +1345,16 @@ prices the probe itself (~25 ns per member's header-region copy + walk). Recorde
 dev sandbox, 100 samples. The determinism and byte-identity locks are the
 `m138_swift_objc_pull` gates; the `swift_objc_pull_link` example walks the silent default
 beside the pull.
+
+## The M5 row's pass-through carrier (M139)
+
+The `lto_passthrough` bench (`cargo bench -p pgr-core --bench lto_passthrough`): the reloc
+link's cost across the LTO pass-through carrier — the plain 32-object corpus (no bitcode
+inputs, every pre-noun link byte-identical) beside the same corpus carrying 4 real bitcode
+inputs (the `rustc --emit=llvm-bc` fixture bytes; the whole-file `__LLVM,__bitcode` carrier
+rides the parse with no parse work of its own — the honest expectation is parity-plus-copy,
+the copy being the carrier's own bytes). Recorded on the dev sandbox:
+`reloc_32_objects/no_carrier` **42.20 µs**, `reloc_32_objects/with_carriers` **53.16 µs**
+(4 × 3.2 KB carriers; the delta prices the carriers' merge contributions and the emit-side
+copy). The byte-ride and dead-strip-survival contracts are the `m5_lto_passthrough` gates;
+the `lto_passthrough_link` example walks the refusal face beside the carrier.
