@@ -197,6 +197,12 @@ pub enum Check {
     /// the family gates peregrine-linked images too and backstops
     /// third-party (`ld64`-linked) images the same way.
     ObjcStubs,
+    /// The LTO pass-through carrier's read-side backstop (M5 row): a
+    /// `__LLVM,__bitcode` section carries a LLVM bitcode container's
+    /// magic — the prefix the carried bytes' consumers key on (the
+    /// producer's carrier builder admits bitcode magic only; a malformed
+    /// carrier the producer never wrote still reports).
+    Lto,
     /// The exit-time terminator-surface contract (M132): the
     /// `S_MOD_TERM_FUNC_POINTERS` section dyld's exit walk consumes
     /// (`MachOAnalyzer::forEachTerminator`, the mirror of the initializer
@@ -215,7 +221,7 @@ pub enum Check {
 
 impl Check {
     /// Every family, in canonical verify order (the registry order).
-    pub const ALL: [Check; 19] = [
+    pub const ALL: [Check; 20] = [
         Check::Structure,
         Check::Segments,
         Check::Symbols,
@@ -235,6 +241,7 @@ impl Check {
         Check::Literal,
         Check::ObjcStubs,
         Check::ModTerm,
+        Check::Lto,
     ];
 
     /// Stable string identifier (the `--checks` token).
@@ -260,6 +267,7 @@ impl Check {
             Check::Literal => "literal",
             Check::ObjcStubs => "objc_stubs",
             Check::ModTerm => "mod_term",
+            Check::Lto => "lto",
         }
     }
 
@@ -285,6 +293,7 @@ impl Check {
             Check::Literal => 16,
             Check::ObjcStubs => 17,
             Check::ModTerm => 18,
+            Check::Lto => 19,
         }
     }
 }
@@ -678,6 +687,27 @@ impl ImageCheck for ObjcStubsCheck {
     }
 }
 
+/// The M5 row's LTO pass-through carrier backstop.
+struct LtoCheck;
+
+impl ImageCheck for LtoCheck {
+    fn check(&self) -> Check {
+        Check::Lto
+    }
+    fn summary(&self) -> &'static str {
+        "LTO pass-through: __LLVM,__bitcode carries a LLVM bitcode container's magic"
+    }
+    fn codes(&self) -> &'static [Code] {
+        &[Code::LtoBitcode]
+    }
+    fn run(&self, ctx: &mut CheckContext<'_>) {
+        // The carrier's subject face is the relocatable object itself —
+        // no filetype gate: the producer's carrier builder rides `-r`,
+        // and a carrier a third-party producer wrote reports the same way.
+        crate::lto::check_lto_bitcode(ctx.bytes, ctx.report);
+    }
+}
+
 /// The M132 exit-time terminator-surface contract.
 struct ModTermCheck;
 
@@ -845,7 +875,7 @@ pub trait CustomCheck: Sync {
 
 /// The built-in check registry, in canonical verify order (one unit per
 /// [`Check::ALL`] entry, same sequence as the whole-image pass).
-static IMAGE_CHECKS: [&'static dyn ImageCheck; 19] = [
+static IMAGE_CHECKS: [&'static dyn ImageCheck; 20] = [
     &StructureCheck,
     &SegmentsCheck,
     &SymbolsCheck,
@@ -865,6 +895,7 @@ static IMAGE_CHECKS: [&'static dyn ImageCheck; 19] = [
     &LiteralCheck,
     &ObjcStubsCheck,
     &ModTermCheck,
+    &LtoCheck,
 ];
 
 /// The built-in check registry, in canonical verify order.
