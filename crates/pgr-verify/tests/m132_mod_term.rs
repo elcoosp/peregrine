@@ -151,7 +151,8 @@ fn the_family_joins_the_registry_in_canonical_order() {
     // the M132 repair) and the M131 `literal` family — the registry grew
     // under M131 and M132, and the M130 family the M131 compile breakage
     // had masked rides the registry now its constants ride the format
-    // table again.
+    // table again. M139 appends the M5 row's `lto` family right after
+    // (the registry grew under M131/M132 and M139).
     assert_eq!(
         names.get(pos - 1),
         Some(&"objc_stubs"),
@@ -159,15 +160,16 @@ fn the_family_joins_the_registry_in_canonical_order() {
     );
     assert_eq!(
         names.get(pos + 1),
-        None,
-        "the M132 family is the registry's tail"
+        Some(&"lto"),
+        "the M139 lto family joins right after the M132 mod_term family"
     );
     assert_eq!(
         Check::ALL.len(),
-        19,
+        20,
         "one family per rung — the sixteen M0–M129 families plus the M131 \
-         literal family, the M130 objc_stubs family (wired) and the M132 \
-         mod_term family (the registry grew under M118/M119/M129, M131 and M132)"
+         literal family, the M130 objc_stubs family (wired), the M132 \
+         mod_term family and the M139 lto family (the registry grew under \
+         M118/M119/M129, M131, M132 and M139)"
     );
     let set = CheckSet::parse("mod_term").expect("the token parses");
     assert_eq!(set.to_string(), "mod_term");
