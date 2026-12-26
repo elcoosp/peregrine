@@ -2121,6 +2121,7 @@ fn page_hashes(
 }
 
 pub mod archive;
+pub mod bitcode;
 pub mod corpus;
 pub mod object;
 
