@@ -357,6 +357,10 @@ fn link_slots_inner(
         parallel,
         split_symbols,
         cache,
+        // The M5 row's pass-through carrier is the relocatable output's
+        // face; a segmented output lowers bitcode only through the LTO
+        // backend (the plan's non-goal), so the carrier refuses here.
+        false,
         &mut observer,
     )?;
     emit_phase(
@@ -391,6 +395,10 @@ fn link_cached_inner(
         parallel,
         split_symbols,
         cache,
+        // The M5 row's pass-through carrier is the relocatable output's
+        // face; a segmented output lowers bitcode only through the LTO
+        // backend (the plan's non-goal), so the carrier refuses here.
+        false,
         &mut observer,
     )?;
     emit_phase(
@@ -1645,6 +1653,11 @@ fn link_reloc_inner(
         parallel,
         cfg.dead_strip,
         None,
+        // The M5 row's LTO pass-through face: the relocatable output is
+        // itself a link input — a carrier output (bitcode rides, the
+        // lowering is the non-goal). The parse_slots seam builds the
+        // carrier; every other output kind refuses below.
+        true,
         &mut observer,
     )?;
     emit_phase(
@@ -1757,10 +1770,19 @@ fn parse_inputs(
     parallel: Parallelism,
     split_symbols: bool,
     cache: Option<&crate::cache::PoiCache>,
+    pass_through: bool,
     observer: &mut Option<&mut dyn LinkObserver>,
 ) -> Result<Vec<InputObject>, LinkError> {
     let slots: Vec<LinkSlot<'_>> = inputs.iter().map(LinkSlot::Mapped).collect();
-    parse_slots(&slots, cpu, parallel, split_symbols, cache, observer)
+    parse_slots(
+        &slots,
+        cpu,
+        parallel,
+        split_symbols,
+        cache,
+        pass_through,
+        observer,
+    )
 }
 
 /// Pass 1 over the input slots (perf doc §3 D6): mapped bytes beside
@@ -1785,6 +1807,7 @@ fn parse_slots(
     parallel: Parallelism,
     split_symbols: bool,
     cache: Option<&crate::cache::PoiCache>,
+    pass_through: bool,
     observer: &mut Option<&mut dyn LinkObserver>,
 ) -> Result<Vec<InputObject>, LinkError> {
     // M10 rung 5 slice 3: the input surface rides the link's CPU family —
@@ -1795,7 +1818,14 @@ fn parse_slots(
     // gates in-task, immediately after its read and before the cache
     // lookup — the same per-file order the mapped pre-pass keeps.
     for slot in slots {
-        if let LinkSlot::Mapped(input) = slot {
+        // M5 row, the LTO pass-through carrier: a bitcode file carries no
+        // Mach-O header, so the family gate has nothing to read — the
+        // carrier is family-agnostic by construction (the arch is decided
+        // when the bitcode is lowered, never when the bytes ride; the
+        // parse_slot seam builds the carrier or refuses by output kind).
+        if let LinkSlot::Mapped(input) = slot
+            && !pgr_format::is_llvm_bitcode(&input.bytes)
+        {
             check_input_family(&input.name, &input.bytes, cpu)?;
         }
     }
@@ -1828,7 +1858,7 @@ fn parse_slots(
                 .par_iter()
                 .map(|&i| {
                     let started = Instant::now();
-                    let obj = parse_slot(slots, &keys, i, cpu, split_symbols, cache)?;
+                    let obj = parse_slot(slots, &keys, i, cpu, split_symbols, cache, pass_through)?;
                     if let Some(tx) = task_tx.as_ref() {
                         let _ = tx.send(TaskEvent {
                             phase: Phase::Parse,
@@ -1854,7 +1884,7 @@ fn parse_slots(
     } else {
         for (i, slot) in slots.iter().enumerate() {
             let started = Instant::now();
-            let obj = parse_slot(slots, &keys, i, cpu, split_symbols, cache)?;
+            let obj = parse_slot(slots, &keys, i, cpu, split_symbols, cache, pass_through)?;
             emit_task(
                 observer,
                 TaskEvent {
@@ -1888,11 +1918,36 @@ fn parse_slot(
     cpu: crate::cpu::CpuFamily,
     split_symbols: bool,
     cache: Option<&crate::cache::PoiCache>,
+    pass_through: bool,
 ) -> Result<InputObject, LinkError> {
     let slot = &slots[i];
     let bytes = slot.bytes()?;
     if matches!(slot, LinkSlot::Deferred(_)) {
         check_input_family(slot.name(), bytes.as_ref(), cpu)?;
+    }
+    // M5 row, the LTO pass-through carrier: on the relocatable output a
+    // bitcode input skips the parse (not a Mach-O image — nothing to
+    // read), the cache (a carrier rebuilds from its own bytes, there is
+    // no parsed state to memoize) and the resolve (it carries no
+    // symbols) — the whole-file carrier rides the merge and the emit
+    // with the other inputs. Every other output kind refuses: the
+    // lowering is the plan's non-goal (TDD §49, "pass-through only"), so
+    // a segmented link has no honest face for the bytes (the M42
+    // re-check pattern: no library caller plans the shape either).
+    if pgr_format::is_llvm_bitcode(bytes.as_ref()) {
+        return if pass_through {
+            Ok(InputObject::pass_through_carrier(
+                FileId(i as u32),
+                slot.name(),
+                bytes.into_owned(),
+            ))
+        } else {
+            Err(LinkError::Unsupported {
+                file: slot.name().to_string(),
+                message: "the input is LLVM bitcode: this linker does not lower bitcode                           (the plan's scope is pass-through only) — the carrier rides the                           relocatable output's face; link -r or rebuild with -fno-lto"
+                    .into(),
+            })
+        };
     }
     let key = keys[i]
         .unwrap_or_else(|| crate::cache::PoiCache::content_key(bytes.as_ref(), split_symbols));
