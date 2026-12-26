@@ -176,6 +176,11 @@ pub enum LiveRootKind {
     TermSection,
     /// A section carrying `S_ATTR_NO_DEAD_STRIP`.
     NoDeadStripSection,
+    /// The LTO pass-through carrier (M5 row): a `__LLVM,__bitcode`
+    /// section the link carries verbatim (the input bitcode's bytes) —
+    /// rooted because the bytes are an identity obligation, not
+    /// reference material.
+    LtoCarrier,
     /// The compact-unwind table's personality/LSDA anchor (M34).
     UnwindAnchor,
 }
@@ -492,16 +497,27 @@ pub fn compute(
                 sect.name.as_str(),
                 "__swift5_types" | "__swift5_proto" | "__swift5_protos"
             );
+            // The M5 row's LTO pass-through carrier: a `__LLVM,__bitcode`
+            // section rides the link as an identity obligation — the input
+            // file's exact bytes, carried for the consumer's own later
+            // walk. Nothing references the carried bytes (the fixpoint's
+            // edges are symbol edges; the carrier interned no symbols), so
+            // the strip would drop them unrooted — they root here by name,
+            // the protolist shape one section over.
+            let lto_carrier = sect.segment == "__LLVM" && sect.name == "__bitcode";
             if init_ptrs
                 || (cfg.no_dead_strip_inits_and_terms && term_ptrs)
                 || sect.flags & S_ATTR_NO_DEAD_STRIP != 0
                 || dyld_protolist
                 || swift_registration
+                || lto_carrier
             {
                 let kind = if init_ptrs {
                     LiveRootKind::InitSection
                 } else if term_ptrs {
                     LiveRootKind::TermSection
+                } else if lto_carrier {
+                    LiveRootKind::LtoCarrier
                 } else {
                     LiveRootKind::NoDeadStripSection
                 };
