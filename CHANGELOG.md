@@ -6,6 +6,44 @@ adopts [Conventional Commits](https://www.conventionalcommits.org/) for
 release automation.
 ## [Unreleased]
 ### Added
+- **M139 — the TDD §12 M5 row's LTO object pass-through (the row's last undone noun)** — the
+  roadmap table's M5 row ("Ecosystem hardening") names "**LTO object pass-through**", and the
+  v1 scoping line fixes the boundary ("bitcode/LTO object lowering (pass-through only)",
+  TDD §49): the lowering stays the non-goal, the bytes ride. The M6 detection diagnosed
+  bitcode inputs and refused them everywhere — the noun was proven-undone (COMPAT's own
+  "✅ (diagnose-only)" row, the driver's `LtoObject` refusal, no `__LLVM` section anywhere).
+  The seam: a bitcode input (raw `BC\xC0\xDE` or the `0x0B17C0DE` wrapper — the two magics
+  the M6 detection named, now `pgr_format::bitcode::is_llvm_bitcode`) rides the
+  **relocatable output** as a whole-file carrier (`pgr_core::object::InputObject::
+  pass_through_carrier`, built at the parse-slot seam of `link_reloc_inner`'s `parse_slots`
+  pipeline: the family gate skips the carrier — no Mach-O header to read, the arch is
+  decided when the bitcode is lowered, never when the bytes ride — the parse is skipped,
+  the cache skipped (no parsed state to memoize), the resolve untouched (the carrier
+  interns no symbols)); one `__LLVM,__bitcode` section (`S_REGULAR`, 4-byte align) rides
+  the merge and the emit with the other inputs, its bytes verbatim — the carrier is a byte
+  window, the container included (unwrapping is the LTO backend's job). The carrier is an
+  identity obligation: the dead-strip sweep roots it by name (`LiveRootKind::LtoCarrier`,
+  the protolist shape one section over — unrooted, the strip would drop bytes nothing
+  references). Every other output kind keeps the refusal, now with the fix named (the
+  `-r` carrier beside `-fno-lto`; the core-level `Unsupported` refusal backs the driver's
+  `LtoObject`, the M42 re-check pattern — no library caller plans the shape either — the
+  execution seam is still roadmap, the README's "Still on the roadmap" row). The
+  verifier's read-side backstop — `pgr_verify::lto::check_lto_bitcode`, the `lto` family
+  (`Code::LtoBitcode`): every `__LLVM,__bitcode` section carries a bitcode container's
+  magic (the prefix the carried bytes' consumers key on; the prefix is the whole honest
+  gate — validating the bitstream would be the lowering the plan scopes out), regardless
+  of how the section was produced (the M115/M118/M119 read-side-backstop shape). The
+  carried bytes are real: `pgr_fixtures::bitcode` commits the `rustc --emit=llvm-bc`
+  outputs under `crates/pgr-fixtures/assets/`. The default keeps every pre-M139 link
+  byte-identical (no bitcode input, no `__LLVM` segment). The gates: the
+  `m5_lto_passthrough` matrices (core — the byte-ride + strict verify, the no-symbol face,
+  the two-step byte-identity, the input order, the wrapper form, the default's absence,
+  the family-gate skip, the dead-strip survival; driver — the spawn e2e, the final-output
+  refusal faces, the default's absence), the `m5_lto_bitcode_gate` matrix (verify — the
+  honest/wrapper/truncated/malformed shapes, the registry selection, the JSON
+  interchange), the `lto_passthrough` bench (the plain corpus beside the carrier corpus:
+  42.20 µs / 53.16 µs over 32 reloc objects + 4 carriers) and the `lto_passthrough_link`
+  consumer example (the refusal beside the carrier, the two-step byte-identity).
 - **The corpus rig — the A1 corpus gate's record and replay machinery (`xtask corpus record` / `xtask corpus replay`)** — the real-app corpus the roadmap §9.2's "ObjC/Swift GUI app" row and the A1 gate's own wording name: `corpus record` clones the pinned `apple/sample-food-truck` sample (`@3954a769e99f` — a non-SHA `--ref` refuses, the checkout is verified against the pin), builds it with `xcodebuild` (`iphonesimulator` `arm64` `Debug` — project and scheme discovered through the clone and `xcodebuild -list` when the flags don't pin them) through the linker shim, and the shim — a generated POSIX script installed as the build's linker through both `LD=` and `-fuse-ld=` — snapshots **every** linker invocation (the argv, the cwd, the env, plus copies of the transient `@response` / `-filelist` bytes the build system deletes after the link) into `tests/corpus/foodtruck/link-*.json`, then execs the real `ld` so the build proceeds unmodified. The snapshot is a versioned schema (`pgr-corpus-link-v1`) over a minimal strict JSON reader/writer in the rig's own module (no dependencies; the writer deterministic, the reader refusing floats, raw control bytes, padded zeros and depth-cap-overflowing nesting with the byte named); the slot numbering claims its index by exclusive file creation, the only race-free primitive safe Rust carries, so parallel Xcode targets never write one slot twice. `corpus replay --linker pgr|ld` walks the snapshots in order: the recorded copies materialize into the replay's input tree, the argv rebuilds (a response token keeps its `@`, a filelist token keeps its `,dir` suffix, the `-o` value rewrites onto the replay output), the link runs in the recorded cwd under the recorded env minus the three names that cannot survive the trip (`PWD`/`OLDPWD`/`_`), and on the Apple rig every reproduced binary rides the gate — `codesign --verify --deep --strict` — whose clean verdict is the A1 gate; on any other host the stage skips with a named marker (the honest not-run) and the `pgr` lane runs the same invocations through the driver (the A2 app-state gate's input). The record refuses on a host without `xcodebuild` with the fix named (the replay runs wherever its linker does), refuses an out-dir that already carries snapshots without `--force`, and refuses a build that recorded nothing (a project overriding `LD`/`OTHER_LDFLAGS` names itself in the message). The gates: the `corpus_rig` integration matrix (the shim end-to-end — snapshot contract plus the real linker still running — the replay's materialization and argv rebuild, the host-gate refusals, the hostile-string JSON round trip, the slot ordering, the pinned plan defaults) and the module unit tests (the filelist token's comma-split rule, the env filter's exact three names, the copy-path containment, the JSON reader's hostile alphabet); the `corpus_rig` bench prices the snapshot write/read round trip and the replay argv reconstruction (110.8 µs over the 2.2 KB Food Truck-shaped document, 762 ns over the 21-token argv, dev sandbox); the `corpus_rig_walk` consumer example walks the rig end to end on any host (two synthetic invocations recorded through the capture seam, replayed through a dump linker — the materialized tokens and the rewritten `-o` in the dump). `tests/corpus/README.md` documents the layout (the `link-*.json` + `inputs/` copies are the committable corpus; `build/`, `replay/` and the shim are machine-local working areas, gitignored).
 - **§10.4 M6-row's Swift half, the `-ObjC` pull's Swift admission (M138)** — the perf
   roadmap's M6 row names "**Swift sections and flags**"; ld64's own matcher words the
