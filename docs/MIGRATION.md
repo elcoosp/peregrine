@@ -85,7 +85,9 @@ silently dropped):
 - `-demangle` / `-no_demangle` — symbol names are stored verbatim in the
   symtab (demangling is a consumer-side concern);
 - `-object_path_lto <path>` — the value is consumed; LLVM bitcode inputs are
-  diagnosed clearly (rebuild with `-fno-lto`);
+  diagnosed clearly on a final output (rebuild with `-fno-lto`, or link
+  `-r` to carry the bytes — the pass-through carrier rides the
+  relocatable output only; the LTO execution seam is still roadmap);
 - `-no_adhoc_extensions`.
 
 Flags that left this list when they became real decisions: `-no_data_in_code`
